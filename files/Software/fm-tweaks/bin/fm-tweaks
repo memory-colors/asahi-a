@@ -91,7 +91,7 @@ HEX = re.compile(r'^#?([0-9a-fA-F]{6})$')
 # Fixed look relationships (one set for every machine; per-machine differences come from the base colors in the conf)
 D_BUTTON = (-6, -6, -8)     # column-header row = view + this
 D_TIPBORDER = (18, 18, 18)  # tooltip border = tooltip + this
-D_DIVIDER = (7, 7, 8)       # Thunar pane dividers = view + this
+D_DIVIDER = (3, 3, 3)       # Thunar pane dividers = view + this
 D_ACCENT_HOVER = (18, 8, 21)  # Thunar default-dialog-button hover = accent + this
 
 def shift(h, d):

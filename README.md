@@ -21,7 +21,7 @@ Useful: `sudo ./rebuild.sh packages` (one phase), `--dry-run` (print, change not
 | files | system files (`files/system` mirrors `/`), reboot-picker, GNOME settings (`files/dconf-user.ini`), SELinux relabel |
 | services | enable/disable units from `lists.txt`, default target graphical |
 | apps | czkawka-gui from GitHub releases; stock LosslessCut only as a fallback (the custom fork comes back with the archive) |
-| archive | lists every `*_asahi_home_full.tar.zst` on mounted drives (or offers to mount one), you pick a letter, it unpacks over `/` |
+| archive | lists every `*_asahi_home_full.tar.zst` on mounted drives (or offers to mount one), you pick a letter, it unpacks over `/`, restores the Thunar build tree and offers to install the patched mutter RPMs (native tiling needs them) |
 | verify | read-only diff of installed packages and units against `lists.txt` |
 
 Deliberately NOT automated: bleachbit locale cleanup, initramfs/plymouth rebuild (`dracut`), bootloader changes, Claude Code install, partitioning.

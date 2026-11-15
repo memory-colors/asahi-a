@@ -90,10 +90,22 @@ window.background:not(.popup):not(.tooltip) > stack,
 window.background:not(.popup):not(.tooltip) > notebook,
 window.background:not(.popup):not(.tooltip) > alignment,
 window.background:not(.popup):not(.tooltip) > fixed { padding-bottom: 0; }
-/* the very faint split-view pane divider: the global flat-surfaces block (user priority, loaded first) makes every separator transparent, so Thunar's own divider rule is repeated here, after it */
-paned > separator, paned > separator.wide, paned > separator:backdrop, window.maximized paned > separator, window.fullscreen paned > separator { background-color: {{divider}}; background-image: image({{divider}}); }
+/* pane dividers (split view) are invisible: solid view colour, no line; repeated here because the global flat-surfaces block (user priority, loaded first) would otherwise win */
+paned > separator, paned > separator.wide, paned > separator:backdrop, window.maximized paned > separator, window.fullscreen paned > separator { background-color: {{view}}; background-image: none; }
 /* Thunar keeps ITS accent on scrollbars: the global gtk-scrollbar block (user priority, GTK accent) would otherwise override Thunar's own scrollbar rules */
 scrollbar slider, scrollbar slider:hover, scrollbar slider:hover:active, scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider { background-color: {{accent}}; }
+/* split view divider: 5 px grab zone with a very faint 1 px line in the middle = 2 px view-colour border | 1 px line | 2 px view-colour border (no gradient) */
+window paned.fm-notebooks-paned.horizontal > separator.wide, window paned.fm-notebooks-paned.horizontal > separator.wide:backdrop { min-width: 1px; border-style: solid; border-color: {{view}}; border-width: 0 2px; background-color: {{divider}}; background-image: none; }
+window paned.fm-notebooks-paned.vertical > separator.wide, window paned.fm-notebooks-paned.vertical > separator.wide:backdrop { min-height: 1px; border-style: solid; border-color: {{view}}; border-width: 2px 0; background-color: {{divider}}; background-image: none; }
+/* patched Thunar: the content column (menubar, toolbar, views) is a box and the last child of the main paned: the 8 px left border meant for the second split-view pane (thunar.css.in) must not apply to it */
+window paned.fm-main-paned.horizontal > box:last-child { border-left: none; }
+/* patched Thunar: 6 px grab zone for the side pane divider, straddling the side pane's edge: 3 px side pane colour (an inset box-shadow: borders and background-clip tricks painted it unevenly, measured) + 3 px view colour. No line, no gradient. Long selector so it beats the older divider rules. */
+window.thunar.fm-split paned.fm-main-paned > separator.wide, window.thunar.fm-split paned.fm-main-paned > separator.wide:backdrop { min-width: 6px; padding: 0; margin: 0; border: none; background-color: {{view}}; background-image: none; box-shadow: inset 3px 0 0 {{sidebar}}; }
+/* the side pane's own 1 px right border would show as a dark line at its edge */
+window.thunar.fm-split .sidebar, window.thunar.fm-split .sidebar:dir(ltr), window.thunar.fm-split placessidebar, window.thunar.fm-split .shortcuts-pane { border-right-width: 0; border-right-style: none; box-shadow: none; }
+/* patched Thunar's split title bar keeps its two colours when the window is inactive (same priority level as the inactive rule below, so it must live here, not in the theme file) */
+headerbar.fm-titlebar-side, headerbar.fm-titlebar-side:backdrop { background-color: {{sidebar}}; background-image: none; border-width: 0; border-style: none; box-shadow: none; border-color: {{sidebar}}; }
+headerbar.fm-titlebar-content, headerbar.fm-titlebar-content:backdrop { background-color: {{titlebar}}; background-image: none; border-width: 0; border-style: none; box-shadow: none; border-color: {{titlebar}}; }
 /* idle indicator 0.7 (stock 0.4), hovered/dragged 1 (stock GTK3 0.8), with an opacity transition so the fade stays */
 scrollbar.overlay-indicator:not(.dragging):not(.hovering) { opacity: 0.7; }
 scrollbar.overlay-indicator.dragging, scrollbar.overlay-indicator.hovering { opacity: 1; }

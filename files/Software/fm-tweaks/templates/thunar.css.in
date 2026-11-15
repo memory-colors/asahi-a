@@ -44,7 +44,7 @@ placessidebar, placessidebar > *, placessidebar viewport, placessidebar list, pl
 paned > separator ~ * .sidebar { background-color: {{sidebar}}; color: {{sidebartext}}; }
 .sidebar row:selected, placessidebar row:selected, .sidebar treeview.view:selected { background-color: {{sidebarhl}}; color: {{hltext}}; }
 /* a little air above the first group ("Places") of the side pane */
-/* the title bar shows the side pane colour over the side pane width (hooks.c hdr_setup writes the gradient) */
+/* the title bar shows the side pane colour over the side pane width (the patched Thunar builds a split header bar; this is its colour, see thunar-user.css.in) */
 @define-color fm_sidebar {{sidebar}};
 .shortcuts-pane { padding-top: 12px; background-color: {{sidebar}}; }
 .sidebar image, placessidebar row image, .sidebar row image, .nemo-places-sidebar image {
@@ -156,8 +156,8 @@ toolbar button:disabled, toolbar button:disabled image, toolbar button:backdrop,
 scrollbar { background-color: transparent; background-image: none; border: none; }
 scrollbar trough { background-color: transparent; border: none; }
 scrollbar slider, scrollbar slider:hover, scrollbar slider:active, scrollbar.vertical slider, scrollbar.horizontal slider { background-color: {{accent}}; border-color: {{accent}}; }
-/* divider between the two split-view panes: barely-there {{divider}} */
-paned paned > separator, paned paned > separator.wide { background-color: {{divider}}; background-image: image({{divider}}); }
+/* divider between the two split-view panes: invisible (view colour) */
+paned paned > separator, paned paned > separator.wide { background-color: {{view}}; background-image: none; }
 
 /* scrollbars: identical in indicator (idle-scroll) and hover/drag states - thin, accent purple, full opacity.
    adw-gtk3 makes the hovered bar ~8px+borders and the idle indicator grey 3px at 0.4 opacity; flatten both to the thin purple look. */
@@ -173,8 +173,8 @@ scrollbar.overlay-indicator.horizontal slider:hover, scrollbar.overlay-indicator
 messagedialog button.default, dialog button.default, button.text-button.default, messagedialog button.default:focus, dialog button.default:focus { background-color: {{accent}}; background-image: none; color: {{hltext}}; border-color: {{accent}}; box-shadow: none; }
 messagedialog button.default:hover, dialog button.default:hover { background-color: {{accent_hover}}; }
 
-/* every pane divider (sidebar|files as well as file|file) = barely-there {{divider}}, in any window state */
-paned > separator, paned > separator.wide, paned > separator:backdrop, window.maximized paned > separator, window.fullscreen paned > separator { background-color: {{divider}}; background-image: image({{divider}}); }
+/* every pane divider (sidebar|files as well as file|file) = invisible (view colour), in any window state */
+paned > separator, paned > separator.wide, paned > separator:backdrop, window.maximized paned > separator, window.fullscreen paned > separator { background-color: {{view}}; background-image: none; }
 
 /* overall font is 14pt (thunar-fm keyfile); status bar and location/url text stay 13pt */
 toolbar entry, toolbar .path-bar button { font-size: 13pt; }
@@ -209,7 +209,7 @@ menu menuitem image { min-width: 0; min-height: 0; margin: 0; padding: 0; }
 
 /* split view: the 8px view-coloured gap (above) belongs to the sidebar/file-list edge only. On the right pane's left edge it showed up as a lighter band through the
    Name header row; there a thin divider replaces it and the header runs edge to edge in the button colour. */
-paned.horizontal paned.horizontal > scrolledwindow:last-child, paned.horizontal paned.horizontal > box:last-child, paned.horizontal paned.horizontal > notebook:last-child { border-left: 1px solid {{divider}}; background-color: {{view}}; }
+paned.horizontal paned.horizontal > scrolledwindow:last-child, paned.horizontal paned.horizontal > box:last-child, paned.horizontal paned.horizontal > notebook:last-child { border-left: none; background-color: {{view}}; }
 /* native GTK3 message dialogs (permanent-delete confirm...) styled like the zenity/AdwMessageDialog ones (thunar-gtk4.css.in): menu colour, one 12.5pt text size, 8px buttons, no icon / titlebar */
 messagedialog.background.background, messagedialog.background.background decoration, messagedialog.background.background box, messagedialog.background.background .message-area, dialog.message { background-color: {{tooltip}}; background-image: none; color: {{text}}; }
 messagedialog.background.background { min-width: 300px; }

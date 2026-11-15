@@ -52,7 +52,8 @@ ARCHIVE_EXCLUDES=(Downloads Screenshots Screencasts Pictures Photo Video Music A
     .config/Claude/DawnGraphiteCache .config/Claude/DawnWebGPUCache)           # Claude Desktop caches
 ARCHIVE_SYSTEM=(etc/NetworkManager/system-connections etc/mullvad-vpn var/lib/AccountsService/users/$TARGET_USER var/lib/AccountsService/icons/$TARGET_USER
     usr/share/icons/{MacTahoe-nord,MacTahoe-nord-dark,WhiteSur-grey,Bibata-Modern-Ice,breeze_cursors}
-    persist/Software/thunar-fm)       # Thunar build tree + src.rpm; lives on /persist, which is not part of the home archive (restored into ~/Software/thunar-fm, see phase_archive)
+    persist/Software/Claude/thunar-fm)       # Thunar build tree + src.rpm; lives on /persist, which is not part of the home archive (restored into ~/Software/thunar-fm, see phase_archive)
+ARCHIVE_SYSTEM+=($(cd / && ls persist/Software/Claude/rpmbuild-mutter_asahi_*.tar.zst 2>/dev/null))   # patched-mutter rebuild tree + RPMs (native tiling); restored + installed in phase_archive
 
 say()  { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
 warn() { printf '\033[33mWARN: %s\033[0m\n' "$*" >&2; }
@@ -496,12 +497,26 @@ phase_archive_inner() {
     local d
     for d in "$TARGET_HOME"/.local/share/fonts/SF-*; do [ -d "$d" ] && run cp -a "$d" /usr/share/fonts/; done
     # the Thunar build tree was archived from /persist; on a fresh disk there is no /persist partition, so it goes into the home folder instead
-    if [ -d /persist/Software/thunar-fm ] && ! mountpoint -q /persist; then
+    if [ -d /persist/Software/Claude/thunar-fm ] && ! mountpoint -q /persist; then
         run install -d -o "$TARGET_USER" -g "$TARGET_USER" "$TARGET_HOME/Software"
-        if [ -e "$TARGET_HOME/Software/thunar-fm" ]; then warn "$TARGET_HOME/Software/thunar-fm already exists; the archived Thunar build tree stays at /persist/Software/thunar-fm"
-        else run mv /persist/Software/thunar-fm "$TARGET_HOME/Software/thunar-fm" && run chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/Software/thunar-fm"; fi
-        run rmdir /persist/Software /persist 2>/dev/null
+        if [ -e "$TARGET_HOME/Software/thunar-fm" ]; then warn "$TARGET_HOME/Software/thunar-fm already exists; the archived Thunar build tree stays at /persist/Software/Claude/thunar-fm"
+        else run mv /persist/Software/Claude/thunar-fm "$TARGET_HOME/Software/thunar-fm" && run chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/Software/thunar-fm"; fi
+        run rmdir /persist/Software/Claude /persist/Software /persist 2>/dev/null
     fi
+    # native tiling needs the PATCHED mutter (tile_to, org.gnome.mutter.native schema): the overlay + settings restored from the home archive are useless on stock mutter.
+    # The RPMs are inside the archived rpmbuild tree (extract to ~/rpmbuild, which is also the rebuild tree for the next mutter update).
+    local mt; mt=$(ls /persist/Software/Claude/rpmbuild-mutter_asahi_*.tar.zst 2>/dev/null | tail -1)
+    if [ -n "$mt" ]; then
+        run install -d -o "$TARGET_USER" -g "$TARGET_USER" "$TARGET_HOME/Software/Claude"
+        if [ ! -d "$TARGET_HOME/rpmbuild" ]; then run tar -I zstd -xf "$mt" -C "$TARGET_HOME" && run chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/rpmbuild"; fi
+        if ! mountpoint -q /persist; then run mv "$mt" "$TARGET_HOME/Software/Claude/" && run chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/Software/Claude/$(basename "$mt")"; fi
+        local mr; mr=$(ls "$TARGET_HOME"/rpmbuild/RPMS/aarch64/mutter-5*.blank1.aarch64.rpm "$TARGET_HOME"/rpmbuild/RPMS/noarch/mutter-common-*.blank1.noarch.rpm 2>/dev/null)
+        [ -n "$mr" ] && ask "Install the patched mutter (native tiling) now?" && run dnf install --allow-vendor-change $mr
+        echo "Optional (a Fedora mutter/gnome-shell update breaks the patched build): sudo dnf versionlock add mutter mutter-common"
+    else
+        warn "no patched-mutter rebuild archive found: native tiling (overlay, tile rules) will not work on stock mutter"
+    fi
+    run rmdir /persist/Software/Claude /persist/Software /persist 2>/dev/null
     run chmod 600 /etc/NetworkManager/system-connections/*.nmconnection 2>/dev/null
     run restorecon -RF /etc/NetworkManager /etc/mullvad-vpn /usr/share/icons /usr/share/fonts /var/lib/AccountsService "$TARGET_HOME" 2>/dev/null
     run fc-cache -f

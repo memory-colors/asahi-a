@@ -206,17 +206,6 @@ static gboolean on_key(void *win, KeyEv *e, gpointer u) {
             else if (!modifier_key && g_object_get_data(ftv, "fm-curhl")) { g_object_set_data(ftv, "fm-curhl", NULL); gtk_widget_queue_draw(ftv); }
         }
     }
-    if (e->type == 8 && (e->state & gtk_accelerator_get_default_mod_mask()) == (4 | 1) && (e->keyval | 0x20) == 0x6e) {   /* Ctrl+Shift+N = same prompt as right-click > New Folder */
-        void *cur = NULL; g_object_get(win, "current-directory", &cur, NULL);
-        GFile *loc = cur ? thunarx_file_info_get_location(cur) : NULL; char *dir = loc && g_file_is_native(loc) ? g_file_get_path(loc) : NULL;
-        if (loc) g_object_unref(loc);
-        if (cur) g_object_unref(cur);
-        if (!dir) return FALSE;                                                      /* not a local folder: leave Thunar's own action */
-        char *argv[] = { "env", "-u", "LD_PRELOAD", "GTK_THEME=fm-sample", g_build_filename(g_get_home_dir(), ".local/bin/fm-newitem", NULL), "dir", NULL };
-        g_spawn_async(dir, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
-        g_free(argv[4]); g_free(dir);
-        return TRUE;
-    }
     if (e->type == 8 && (e->state & gtk_accelerator_get_default_mod_mask()) == 4 && (e->keyval | 0x20) == 0x74) {   /* Ctrl+T */
         void *tb = find_toolbar(win);
         if (!tb) return FALSE;
@@ -540,7 +529,7 @@ static void rn_apply(void *ent, int x_actual) {
         if (pad != GPOINTER_TO_INT(g_object_get_data(ent, "fm-rn-pad")) + 0 || !g_object_get_data(ent, "fm-rn-prov")) {
             void *old = g_object_get_data(ent, "fm-rn-prov"); if (old) { gtk_style_context_remove_provider(ctx, old); g_object_unref(old); g_object_set_data(ent, "fm-rn-prov", NULL); }
             if (pad > 0) { char css[192]; void *cp = gtk_css_provider_new();
-                g_snprintf(css, sizeof css, "entry { padding-left: %dpx; background-color: transparent; background-image: linear-gradient(to right, transparent %dpx, @view_bg_color %dpx); }", pad, pad + bd[0], pad + bd[0]);
+                g_snprintf(css, sizeof css, "entry { margin-left: %dpx; padding-left: 0; background-color: @view_bg_color; background-image: none; }", pad);   /* margin instead of padding + a half-transparent fill: the area left of the text stays unpainted (the row icon shows) */
                 gtk_css_provider_load_from_data(cp, css, -1, NULL); gtk_style_context_add_provider(ctx, cp, 601); g_object_set_data(ent, "fm-rn-prov", cp);   /* keeps the one reference */ }
             g_object_set_data(ent, "fm-rn-pad", GINT_TO_POINTER(pad));
             if (x_actual >= 0) { gtk_widget_queue_resize(ent); gtk_widget_queue_draw(ent); gtk_widget_queue_draw(tv); }   /* a late correction needs its own repaint */
@@ -968,37 +957,9 @@ static void hook_views(void *w) {
 }
 /* Per-window setup: key handler + toolbar/menubar hidden. Runs from the gtk_widget_show interpose below, i.e. BEFORE the window's first map (no flash of the bars);
    scan() calls it too as a fallback for windows that were already shown. */
-/* ---- the side pane reaches up into the title bar (like libadwaita's split view): the left part of the headerbar, as wide as the side pane, is painted in the side pane colour with a
-   gradient background-image (named colour @fm_sidebar from thunar.css.in); the pane stays an ordinary GtkPaned, so it can still be dragged wider. The width follows the side pane's allocation. ---- */
-extern void *gtk_window_get_titlebar(void *), *gtk_paned_get_child1(void *);
-extern unsigned long gtk_paned_get_type(void);
-extern unsigned long gtk_header_bar_get_type(void), gtk_container_get_type(void);
-static void hdr_follow(void *side, void *alloc, gpointer hb) {
-    int w = gtk_widget_get_visible(side) ? gtk_widget_get_allocated_width(side) : 0;
-    if (w == GPOINTER_TO_INT(g_object_get_data(hb, "fm-hdr-w")) - 1) return;
-    g_object_set_data(hb, "fm-hdr-w", GINT_TO_POINTER(w + 1));
-    char css[420]; g_snprintf(css, sizeof css, "headerbar.titlebar, headerbar.titlebar:backdrop { border-width: 0; box-shadow: none; background-origin: border-box; background-clip: border-box; background-image: linear-gradient(to right, @fm_sidebar %dpx, rgba(0,0,0,0) %dpx); }", w, w);
-    gtk_css_provider_load_from_data(g_object_get_data(hb, "fm-hdr-prov"), css, -1, NULL);
-    /* the menu bar and tool bar row START at the split (like a libadwaita split view): their left part, as wide as the side pane, is empty side-pane colour (padding-left = pane width), so the
-       side pane colour runs unbroken from the title bar to the bottom. The tool bar is pulled 31 px off the window edge by `grid > toolbar { margin-left: -31px }` (thunar.css.in): add that back. */
-    g_snprintf(css, sizeof css, "menubar, menubar:backdrop { padding-left: %dpx; background-image: linear-gradient(to right, @fm_sidebar %dpx, rgba(0,0,0,0) %dpx); }", w, w, w);
-    if (g_object_get_data(hb, "fm-hdr-provm")) gtk_css_provider_load_from_data(g_object_get_data(hb, "fm-hdr-provm"), css, -1, NULL);
-    int tw = w ? w + 31 : 0;
-    g_snprintf(css, sizeof css, "toolbar, toolbar:backdrop { padding-left: %dpx; background-image: linear-gradient(to right, @fm_sidebar %dpx, rgba(0,0,0,0) %dpx); }", w ? tw : 4, tw, tw);
-    if (g_object_get_data(hb, "fm-hdr-provt")) gtk_css_provider_load_from_data(g_object_get_data(hb, "fm-hdr-provt"), css, -1, NULL);
-}
-/* the default CSD title bar is an INTERNAL child of the GtkWindow (gtk_window_get_titlebar returns NULL and gtk_container_get_children skips it): walk with forall */
+/* ---- path bar clean-up (the title bar itself is real now: the patched Thunar builds a split header bar, nothing to fake) ---- */
 extern void gtk_container_forall(void *, void (*)(void *, gpointer), gpointer);
-typedef struct { unsigned long type; void *hit; } HdrFind;
-static void hdr_find_cb(void *child, gpointer data) {
-    HdrFind *f = data; if (f->hit) return;
-    if (g_type_check_instance_is_a((GTypeInstance *)child, f->type)) { f->hit = child; return; }
-    if (g_type_check_instance_is_a((GTypeInstance *)child, gtk_container_get_type())) gtk_container_forall(child, hdr_find_cb, f);
-}
-static void *hdr_find_headerbar(void *win) {
-    void *t = gtk_window_get_titlebar(win); if (t) return t;
-    HdrFind f = { gtk_header_bar_get_type(), NULL }; gtk_container_forall(win, hdr_find_cb, &f); return f.hit;
-}
+extern unsigned long gtk_container_get_type(void);
 static gboolean tb_dump_cb(gpointer win);
 /* the pencil ("edit location") button of the path bar is not needed (a click on the empty path bar edits the location): tag its button with the class fm-nopencil, which thunar.css.in collapses */
 extern void gtk_style_context_add_class(void *, const char *);
@@ -1015,18 +976,8 @@ static void pencil_cb(void *c, gpointer win) {
 }
 static gboolean pencil_hide(gpointer win) { void *tb = find_toolbar(win); if (tb) gtk_container_forall(tb, pencil_cb, win); return TRUE; }   /* repeats every 300 ms: the path bar is rebuilt on every navigation */
 static gboolean hdr_setup(gpointer win) {
-    void *hb = hdr_find_headerbar(win), *pn = find_type(win, gtk_paned_get_type());
-    if (!hb || !pn || g_object_get_data(win, "fm-hdr")) return FALSE;
-    void *side = gtk_paned_get_child1(pn); if (!side) return FALSE;
+    if (g_object_get_data(win, "fm-hdr") || !find_toolbar(win)) return FALSE;
     g_object_set_data(win, "fm-hdr", (gpointer)1);
-    void *prov = gtk_css_provider_new(); g_object_set_data(hb, "fm-hdr-prov", prov);
-    gtk_style_context_add_provider(gtk_widget_get_style_context(hb), prov, 801);
-    void *mbw = find_type(win, gtk_menu_bar_get_type()), *tbw = find_toolbar(win);
-    if (mbw) { void *pm = gtk_css_provider_new(); g_object_set_data(hb, "fm-hdr-provm", pm); gtk_style_context_add_provider(gtk_widget_get_style_context(mbw), pm, 801); }
-    if (tbw) { void *pt = gtk_css_provider_new(); g_object_set_data(hb, "fm-hdr-provt", pt); gtk_style_context_add_provider(gtk_widget_get_style_context(tbw), pt, 801); }
-    g_signal_connect_after(side, "size-allocate", G_CALLBACK(hdr_follow), hb);
-    g_signal_connect_after(side, "notify::visible", G_CALLBACK(hdr_follow), hb);
-    gtk_widget_queue_resize(side);
     g_timeout_add(900, tb_dump_cb, win);
     pencil_hide(win); g_timeout_add(300, pencil_hide, win);
     return FALSE;
@@ -1041,8 +992,8 @@ static void hook_window(void *w) {
 }
 extern int gtk_widget_is_toplevel(void *);
 /* ---- bulk renamer (ThunarRenamerDialog): Thunar opens it IN-PROCESS as a transient dialog, which mutter will not tile (only a Close button). Before its first show it is made an
-   ordinary non-modal window (no transient parent, NORMAL type hint) and given the window role "fm-bulk-renamer"; the custom-gestures extension tiles it to the right half through Tiling Assistant (2026-11-04: the ydotool key press was removed). Tiling also needs the dialog's MIN WIDTH <= half the screen (764 px at the 14pt UI font was too wide for 720: the user shrank the Thunar font). ---- */
-extern void gtk_window_set_type_hint(void *, int), gtk_window_set_modal(void *, int), gtk_window_set_role(void *, const char *);
+   ordinary non-modal window (no transient parent, NORMAL type hint) so the mutter tile-rules ("Bulk Rename" / "Rename Multiple" titles) tile it to the right half. Tiling also needs the dialog's MIN WIDTH <= half the screen (764 px at the 14pt UI font was too wide for 720: the user shrank the Thunar font). ---- */
+extern void gtk_window_set_type_hint(void *, int), gtk_window_set_modal(void *, int);
 static int is_renamer(void *w) { return w && !strcmp(g_type_name(G_TYPE_FROM_INSTANCE(w)), "ThunarRenamerDialog"); }
 /* Thunar may (re)attach the dialog to its window at any time (construction, present): refuse every parent, a transient toplevel is never tileable */
 void gtk_window_set_transient_for(void *w, void *parent) {
@@ -1053,7 +1004,6 @@ static void fix_renamer(void *w) {
     if (!is_renamer(w) || g_object_get_data(w, "fm-renamer")) return;
     g_object_set_data(w, "fm-renamer", (gpointer)1);
     gtk_window_set_transient_for(w, NULL); gtk_window_set_modal(w, 0); gtk_window_set_type_hint(w, 0);
-    gtk_window_set_role(w, "fm-bulk-renamer");   /* 2026-11-04: the custom-gestures extension tiles windows with this role via Tiling Assistant (no ydotool) */
 }
 /* 2026-11-08: no title bar on any Thunar dialog (rename, create, confirm, progress, Properties, Open With, Preferences, bulk renamer, ...), same call the collision patch uses.
    Must happen before the window is realized; the main Thunar window is not a GtkDialog and keeps its title bar. Close = Esc / the dialog's own buttons; move = Super+drag. */

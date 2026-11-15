@@ -1,0 +1,795 @@
+diff --git a/thunar/thunar-action-manager.c b/thunar/thunar-action-manager.c
+index 8dc8260..85ba0d5 100644
+--- a/thunar/thunar-action-manager.c
++++ b/thunar/thunar-action-manager.c
+@@ -220,6 +220,8 @@ thunar_action_manager_action_move_to_trash (ThunarActionManager *action_mgr);
+ static gboolean
+ thunar_action_manager_action_delete (ThunarActionManager *action_mgr);
+ static gboolean
++thunar_action_manager_action_shred (ThunarActionManager *action_mgr);
++static gboolean
+ thunar_action_manager_action_trash_delete (ThunarActionManager *action_mgr);
+ static gboolean
+ thunar_action_manager_action_remove_from_recent (ThunarActionManager *action_mgr);
+@@ -248,6 +250,8 @@ thunar_action_manager_menu_item_activated (ThunarActionManager *action_mgr,
+ static gboolean
+ thunar_action_manager_action_create_folder (ThunarActionManager *action_mgr);
+ static gboolean
++thunar_action_manager_action_new_file (ThunarActionManager *action_mgr);
++static gboolean
+ thunar_action_manager_action_create_document (ThunarActionManager *action_mgr,
+                                               GtkWidget           *menu_item);
+ static GtkWidget *
+@@ -360,6 +364,9 @@ static XfceGtkActionEntry thunar_action_manager_action_entries[] =
+ 
+     { THUNAR_ACTION_MANAGER_ACTION_MOUNT,            NULL,                                                   "",                  XFCE_GTK_MENU_ITEM,       N_ ("_Mount"),                          N_ ("Mount the selected device"),                                                                NULL,                   G_CALLBACK (thunar_action_manager_action_mount),               },
+     { THUNAR_ACTION_MANAGER_ACTION_UNMOUNT,          NULL,                                                   "",                  XFCE_GTK_MENU_ITEM,       N_ ("_Unmount"),                        N_ ("Unmount the selected device"),                                                              NULL,                   G_CALLBACK (thunar_action_manager_action_unmount),             },
++    { THUNAR_ACTION_MANAGER_ACTION_NEW_FOLDER,       NULL,                                                   "",                  XFCE_GTK_IMAGE_MENU_ITEM, N_ ("New Folder"),                    N_ ("Create a folder in the current folder"),                                                    "folder-new",          G_CALLBACK (thunar_action_manager_action_create_folder),       },
++    { THUNAR_ACTION_MANAGER_ACTION_NEW_FILE,         NULL,                                                   "",                  XFCE_GTK_IMAGE_MENU_ITEM, N_ ("New File"),                      N_ ("Create an empty file in the current folder"),                                               "document-new",        G_CALLBACK (thunar_action_manager_action_new_file),            },
++    { THUNAR_ACTION_MANAGER_ACTION_SHRED,            "<Actions>/ThunarActionManager/shred",                  "",                  XFCE_GTK_IMAGE_MENU_ITEM, N_ ("Shred"),                        N_ ("Overwrite and delete the selected files with BleachBit"),                           "edit-delete",         G_CALLBACK (thunar_action_manager_action_shred),               },
+     { THUNAR_ACTION_MANAGER_ACTION_EJECT,            NULL,                                                   "",                  XFCE_GTK_MENU_ITEM,       N_ ("_Eject"),                          N_ ("Eject the selected device"),                                                                NULL,                   G_CALLBACK (thunar_action_manager_action_eject),               },
+ };
+ /* clang-format on */
+@@ -1812,6 +1819,18 @@ thunar_action_manager_append_menu_item (ThunarActionManager      *action_mgr,
+       gtk_widget_set_sensitive (item, show_item && action_mgr->parent_folder != NULL && thunar_file_is_writable (action_mgr->parent_folder));
+       return item;
+ 
++    case THUNAR_ACTION_MANAGER_ACTION_SHRED:
++      /* thunar-fm: only when BleachBit is installed */
++      if (g_find_program_in_path ("bleachbit") == NULL)
++        return NULL;
++      show_item = action_mgr->files_are_selected;
++      if (!show_item && !force)
++        return NULL;
++      item = xfce_gtk_image_menu_item_new_from_icon_name (action_entry->menu_item_label_text, action_entry->menu_item_tooltip_text, action_entry->accel_path,
++                                                          action_entry->callback, G_OBJECT (action_mgr), action_entry->menu_item_icon_name, menu);
++      gtk_widget_set_sensitive (item, show_item && action_mgr->parent_folder != NULL && thunar_file_is_writable (action_mgr->parent_folder));
++      return item;
++
+     case THUNAR_ACTION_MANAGER_ACTION_EMPTY_TRASH:
+       if (action_mgr->single_directory_to_process == TRUE)
+         {
+@@ -1845,6 +1864,16 @@ thunar_action_manager_append_menu_item (ThunarActionManager      *action_mgr,
+       gtk_widget_set_sensitive (item, thunar_file_is_writable (parent) && !action_mgr->is_searching);
+       return item;
+ 
++    case THUNAR_ACTION_MANAGER_ACTION_NEW_FOLDER:
++    case THUNAR_ACTION_MANAGER_ACTION_NEW_FILE:
++      /* thunar-fm: always creates in the folder being shown */
++      if (thunar_file_is_trash (action_mgr->current_directory) || action_mgr->is_searching)
++        return NULL;
++      item = xfce_gtk_image_menu_item_new_from_icon_name (action_entry->menu_item_label_text, action_entry->menu_item_tooltip_text, action_entry->accel_path,
++                                                          action_entry->callback, G_OBJECT (action_mgr), action_entry->menu_item_icon_name, menu);
++      gtk_widget_set_sensitive (item, thunar_file_is_writable (action_mgr->current_directory));
++      return item;
++
+     case THUNAR_ACTION_MANAGER_ACTION_CREATE_DOCUMENT:
+       if (THUNAR_IS_TREE_VIEW (action_mgr->widget) && action_mgr->files_are_selected && action_mgr->single_directory_to_process)
+         parent = action_mgr->single_folder;
+@@ -2666,6 +2695,121 @@ thunar_action_manager_action_delete (ThunarActionManager *action_mgr)
+ 
+ 
+ 
++/* thunar-fm: Shred = overwrite and delete the selection with BleachBit, after a confirmation that belongs to Thunar's own window (a separate helper
++ * program cannot be attached to it on Wayland, so it used to open in the middle of the screen) */
++static void
++thunar_action_manager_shred_done (GObject      *object,
++                                  GAsyncResult *result,
++                                  gpointer      user_data)
++{
++  GSubprocess *process = G_SUBPROCESS (object);
++  gchar       *output = NULL;
++  GError      *error = NULL;
++
++  if (!g_subprocess_communicate_utf8_finish (process, result, &output, NULL, &error))
++    {
++      thunar_dialogs_show_error (NULL, error, "Failed to shred the selected files");
++      g_error_free (error);
++    }
++  else if (!g_subprocess_get_successful (process))
++    {
++      error = g_error_new (G_IO_ERROR, G_IO_ERROR_FAILED, "%s", output != NULL && *output != '\0' ? output : "BleachBit reported an error");
++      thunar_dialogs_show_error (NULL, error, "Failed to shred the selected files");
++      g_error_free (error);
++    }
++
++  g_free (output);
++  g_object_unref (process);
++}
++
++
++
++static gboolean
++thunar_action_manager_shred_key (GtkWidget   *dialog,
++                                 GdkEventKey *event,
++                                 gpointer     user_data)
++{
++  GtkWidget *cancel;
++  GtkWidget *ok;
++
++  if (event->keyval != GDK_KEY_Left && event->keyval != GDK_KEY_Right)
++    return FALSE;
++
++  cancel = gtk_dialog_get_widget_for_response (GTK_DIALOG (dialog), GTK_RESPONSE_CANCEL);
++  ok = gtk_dialog_get_widget_for_response (GTK_DIALOG (dialog), GTK_RESPONSE_OK);
++  gtk_widget_grab_focus (gtk_window_get_focus (GTK_WINDOW (dialog)) == ok ? cancel : ok);
++  return TRUE;
++}
++
++
++
++static gboolean
++thunar_action_manager_action_shred (ThunarActionManager *action_mgr)
++{
++  GtkWidget          *toplevel;
++  GtkWidget          *dialog;
++  GSubprocessLauncher *launcher;
++  GSubprocess        *process;
++  GPtrArray          *argv;
++  GError             *error = NULL;
++  GList              *lp;
++  gchar              *path;
++  gint                response;
++
++  _thunar_return_val_if_fail (THUNAR_IS_ACTION_MANAGER (action_mgr), FALSE);
++
++  if (action_mgr->parent_folder == NULL || action_mgr->files_are_selected == FALSE)
++    return TRUE;
++
++  /* the confirmation: one big line, Cancel / Shred, Left/Right switch the buttons (like the permanent delete confirmation) */
++  toplevel = action_mgr->widget != NULL ? gtk_widget_get_toplevel (action_mgr->widget) : NULL;
++  dialog = gtk_message_dialog_new (GTK_IS_WINDOW (toplevel) ? GTK_WINDOW (toplevel) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
++                                   GTK_MESSAGE_OTHER, GTK_BUTTONS_NONE, NULL);
++  gtk_message_dialog_set_markup (GTK_MESSAGE_DIALOG (dialog), "<span size=\"15360\">Shred?</span>");
++  gtk_window_set_title (GTK_WINDOW (dialog), "fm-popup:shred"); /* the shell extension closes windows titled fm-popup* on a click outside them */
++  gtk_dialog_add_button (GTK_DIALOG (dialog), "Cancel", GTK_RESPONSE_CANCEL);
++  gtk_dialog_add_button (GTK_DIALOG (dialog), "Shred", GTK_RESPONSE_OK);
++  gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_OK);
++  gtk_widget_grab_focus (gtk_dialog_get_widget_for_response (GTK_DIALOG (dialog), GTK_RESPONSE_OK));
++  g_signal_connect (dialog, "key-press-event", G_CALLBACK (thunar_action_manager_shred_key), NULL);
++  response = gtk_dialog_run (GTK_DIALOG (dialog));
++  gtk_widget_destroy (dialog);
++  if (response != GTK_RESPONSE_OK)
++    return TRUE;
++
++  /* bleachbit --shred FILE... , without the themed/preloaded environment of this process */
++  argv = g_ptr_array_new_with_free_func (g_free);
++  g_ptr_array_add (argv, g_strdup ("bleachbit"));
++  g_ptr_array_add (argv, g_strdup ("--shred"));
++  for (lp = action_mgr->files_to_process; lp != NULL; lp = lp->next)
++    {
++      path = g_file_get_path (thunar_file_get_file (lp->data));
++      if (path != NULL)
++        g_ptr_array_add (argv, path);
++    }
++  g_ptr_array_add (argv, NULL);
++
++  launcher = g_subprocess_launcher_new (G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE);
++  g_subprocess_launcher_unsetenv (launcher, "LD_PRELOAD");
++  g_subprocess_launcher_unsetenv (launcher, "GTK_THEME");
++  process = g_subprocess_launcher_spawnv (launcher, (const gchar *const *) argv->pdata, &error);
++  if (process == NULL)
++    {
++      thunar_dialogs_show_error (NULL, error, "Failed to start BleachBit");
++      g_error_free (error);
++    }
++  else
++    g_subprocess_communicate_utf8_async (process, NULL, NULL, thunar_action_manager_shred_done, NULL);
++
++  g_object_unref (launcher);
++  g_ptr_array_free (argv, TRUE);
++
++  /* required in case of shortcut activation, in order to signal that the accel key got handled */
++  return TRUE;
++}
++
++
++
+ static gboolean
+ thunar_action_manager_action_trash_delete (ThunarActionManager *action_mgr)
+ {
+@@ -2744,11 +2888,11 @@ thunar_action_manager_action_create_folder (ThunarActionManager *action_mgr)
+     return TRUE;
+ 
+   /* ask the user to enter a name for the new folder */
+-  generated_name = thunar_util_next_new_file_name (action_mgr->current_directory, _("New Folder"), THUNAR_NEXT_FILE_NAME_MODE_NEW, TRUE);
++  generated_name = thunar_util_next_new_file_name (action_mgr->current_directory, "Untitled", THUNAR_NEXT_FILE_NAME_MODE_NEW, TRUE);
+   name = thunar_dialogs_show_create (action_mgr->widget,
+                                      "inode/directory",
+                                      generated_name,
+-                                     _("Create New Folder"));
++                                     "Create New Folder");
+   g_free (generated_name);
+ 
+   if (G_LIKELY (name != NULL))
+@@ -2778,6 +2922,14 @@ thunar_action_manager_action_create_folder (ThunarActionManager *action_mgr)
+ 
+ 
+ 
++static gboolean
++thunar_action_manager_action_new_file (ThunarActionManager *action_mgr)
++{
++  return thunar_action_manager_action_create_document (action_mgr, NULL);
++}
++
++
++
+ static gboolean
+ thunar_action_manager_action_create_document (ThunarActionManager *action_mgr,
+                                               GtkWidget           *menu_item)
+@@ -2794,7 +2946,7 @@ thunar_action_manager_action_create_document (ThunarActionManager *action_mgr,
+   if (thunar_file_is_trash (action_mgr->current_directory) || action_mgr->is_searching)
+     return TRUE;
+ 
+-  template_file = g_object_get_qdata (G_OBJECT (menu_item), thunar_action_manager_file_quark);
++  template_file = menu_item != NULL ? g_object_get_qdata (G_OBJECT (menu_item), thunar_action_manager_file_quark) : NULL;   /* thunar-fm: NULL = plain empty file */
+ 
+   if (template_file != NULL)
+     {
+@@ -2816,11 +2968,11 @@ thunar_action_manager_action_create_document (ThunarActionManager *action_mgr,
+   else
+     {
+       /* ask the user to enter a name for the new empty file */
+-      generated_name = thunar_util_next_new_file_name (action_mgr->current_directory, _("New Empty File"), THUNAR_NEXT_FILE_NAME_MODE_NEW, FALSE);
++      generated_name = thunar_util_next_new_file_name (action_mgr->current_directory, "Untitled.txt", THUNAR_NEXT_FILE_NAME_MODE_NEW, FALSE);
+       name = thunar_dialogs_show_create (action_mgr->widget,
+                                          "text/plain",
+                                          generated_name,
+-                                         _("New Empty File..."));
++                                         "Create New File");
+     }
+   g_free (generated_name);
+ 
+diff --git a/thunar/thunar-action-manager.h b/thunar/thunar-action-manager.h
+index f2c2f5f..c3af322 100644
+--- a/thunar/thunar-action-manager.h
++++ b/thunar/thunar-action-manager.h
+@@ -79,6 +79,9 @@ typedef enum
+   THUNAR_ACTION_MANAGER_ACTION_MOUNT,
+   THUNAR_ACTION_MANAGER_ACTION_UNMOUNT,
+   THUNAR_ACTION_MANAGER_ACTION_EJECT,
++  THUNAR_ACTION_MANAGER_ACTION_SHRED, /* thunar-fm: overwrite + delete with BleachBit */
++  THUNAR_ACTION_MANAGER_ACTION_NEW_FOLDER, /* thunar-fm: "New Folder" / "New File": the name prompt belongs to Thunar's window */
++  THUNAR_ACTION_MANAGER_ACTION_NEW_FILE,
+ 
+   THUNAR_ACTION_MANAGER_N_ACTIONS
+ } ThunarActionManagerAction;
+diff --git a/thunar/thunar-menu.c b/thunar/thunar-menu.c
+index baa0cbc..4e7f9c1 100644
+--- a/thunar/thunar-menu.c
++++ b/thunar/thunar-menu.c
+@@ -297,6 +297,7 @@ thunar_menu_add_sections (ThunarMenu        *menu,
+       item_added = FALSE;
+       item_added |= (thunar_action_manager_append_menu_item (menu->action_mgr, GTK_MENU_SHELL (menu), THUNAR_ACTION_MANAGER_ACTION_MOVE_TO_TRASH, force) != NULL);
+       item_added |= (thunar_action_manager_append_menu_item (menu->action_mgr, GTK_MENU_SHELL (menu), THUNAR_ACTION_MANAGER_ACTION_DELETE, force) != NULL);
++      item_added |= (thunar_action_manager_append_menu_item (menu->action_mgr, GTK_MENU_SHELL (menu), THUNAR_ACTION_MANAGER_ACTION_SHRED, force) != NULL); /* thunar-fm */
+       if (item_added)
+         xfce_gtk_menu_append_separator (GTK_MENU_SHELL (menu));
+     }
+@@ -332,6 +333,12 @@ thunar_menu_add_sections (ThunarMenu        *menu,
+ 
+   if (menu_sections & THUNAR_MENU_SECTION_CUSTOM_ACTIONS)
+     {
++      /* thunar-fm: New Folder / New File (native, so their name prompt opens attached to Thunar's window; they used to be custom actions) */
++      if (menu->type == THUNAR_MENU_TYPE_CONTEXT_STANDARD_VIEW)
++        {
++          thunar_action_manager_append_menu_item (menu->action_mgr, GTK_MENU_SHELL (menu), THUNAR_ACTION_MANAGER_ACTION_NEW_FOLDER, FALSE);
++          thunar_action_manager_append_menu_item (menu->action_mgr, GTK_MENU_SHELL (menu), THUNAR_ACTION_MANAGER_ACTION_NEW_FILE, FALSE);
++        }
+       if (thunar_action_manager_append_custom_actions (menu->action_mgr, GTK_MENU_SHELL (menu)))
+         xfce_gtk_menu_append_separator (GTK_MENU_SHELL (menu));
+     }
+diff --git a/thunar/thunar-window.c b/thunar/thunar-window.c
+index 82ce43a..f9a7834 100644
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -144,6 +144,21 @@ thunar_window_reload (ThunarWindow *window,
+                       gboolean      reload_info);
+ static gboolean
+ thunar_window_toggle_sidepane (ThunarWindow *window);
++/* thunar-fm: px the title bar strip is wider than the pane position = the 3 px of side pane colour at the left of the divider (an inset box-shadow, thunar-user.css.in) */
++#define FM_HANDLE_HALF 3
++static gboolean fm_debug_cb (gpointer data);
++static gboolean fm_debug_toggle_cb (gpointer data);
++static void thunar_window_split_view_close_now (ThunarWindow *window);
++static void fm_split_set_shrink (ThunarWindow *window, gboolean shrink);
++
++/* thunar-fm: split view slides in and out over this long (ease-out) */
++#define FM_SPLIT_ANIM_MS 300
++#define FM_SPLIT_SLIVER 12
++
++static void
++thunar_window_sidepane_allocate (GtkWidget *sidepane_box, GdkRectangle *allocation, ThunarWindow *window);
++static void
++thunar_window_paned_position_changed (GtkPaned *paned, GParamSpec *pspec, ThunarWindow *window);
+ static gboolean
+ thunar_window_zoom_in (ThunarWindow *window);
+ static gboolean
+@@ -555,6 +570,11 @@ struct _ThunarWindow
+   GtkWidget *spinner;
+   GtkWidget *paned;
+   GtkWidget *paned_right;
++  GtkWidget *content_box;      /* thunar-fm: menubar + toolbar + views, the right child of the main paned */
++  guint      split_anim_tick;  /* thunar-fm: tick callback id of the running split view animation, 0 = none */
++  gboolean   split_closing;    /* thunar-fm: a split pane is being closed right now (destroying its notebook asks for a toggle again) */
++  GtkWidget *titlebar_side;    /* thunar-fm: header bar over the side pane (window buttons) */
++  gint       titlebar_side_min;/* thunar-fm: its natural width = the smallest the side pane may get */
+   GtkWidget *sidepane;
+   GtkWidget *sidepane_box;
+   GtkWidget *sidepane_preview_image;
+@@ -1101,7 +1121,11 @@ thunar_window_init (ThunarWindow *window)
+   gtk_container_set_border_width (GTK_CONTAINER (window->paned_right), 0);
+   gtk_widget_set_hexpand (window->paned_right, TRUE);
+   gtk_widget_set_vexpand (window->paned_right, TRUE);
+-  gtk_paned_pack2 (GTK_PANED (window->paned), window->paned_right, TRUE, FALSE);
++  /* thunar-fm: the right child of the main paned is a box, so menubar and toolbar can sit above the views, next to the side pane */
++  window->content_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_paned_pack2 (GTK_PANED (window->paned), window->content_box, TRUE, FALSE);
++  gtk_box_pack_end (GTK_BOX (window->content_box), window->paned_right, TRUE, TRUE, 0);
++  gtk_widget_show (window->content_box);
+   gtk_widget_show (window->paned_right);
+ 
+   /* right sidepane */
+@@ -1158,6 +1182,9 @@ thunar_window_init (ThunarWindow *window)
+ 
+   /* split view: Create panes where the two notebooks */
+   window->paned_notebooks = gtk_paned_new (GTK_ORIENTATION_HORIZONTAL);
++  /* thunar-fm: wider grab zone for the split view divider (the CSS draws a very faint 1 px line in its middle) */
++  gtk_paned_set_wide_handle (GTK_PANED (window->paned_notebooks), TRUE);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->paned_notebooks), "fm-notebooks-paned");
+   g_signal_connect_swapped (window->preferences, "notify::misc-vertical-split-pane", G_CALLBACK (thunar_window_paned_notebooks_update_orientation), window);
+   thunar_window_paned_notebooks_update_orientation (window);
+ 
+@@ -1198,8 +1225,43 @@ thunar_window_init (ThunarWindow *window)
+     }
+   else
+     {
+-      gtk_grid_attach (GTK_GRID (window->grid), window->menubar, 0, 0, 1, 1);
+-      gtk_grid_attach (GTK_GRID (window->grid), window->location_toolbar, 0, 1, 1, 1);
++      /* thunar-fm: split title bar. Two real header bars side by side (like GNOME Settings): the left one is as wide as the side pane and
++       * carries the window buttons, the right one covers the content. The menubar and toolbar rows live in the content column. */
++      GtkWidget *titlebar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++      GtkWidget *bar_content = gtk_header_bar_new ();
++      GtkWidget *no_title;
++
++      window->titlebar_side = gtk_header_bar_new ();
++      gtk_header_bar_set_show_close_button (GTK_HEADER_BAR (window->titlebar_side), TRUE);
++      gtk_header_bar_set_decoration_layout (GTK_HEADER_BAR (window->titlebar_side), "close,minimize,maximize:");
++      gtk_header_bar_set_show_close_button (GTK_HEADER_BAR (bar_content), TRUE);
++      gtk_header_bar_set_decoration_layout (GTK_HEADER_BAR (bar_content), ":");
++      no_title = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++      gtk_header_bar_set_custom_title (GTK_HEADER_BAR (window->titlebar_side), no_title);
++      no_title = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++      gtk_header_bar_set_custom_title (GTK_HEADER_BAR (bar_content), no_title);
++      gtk_style_context_add_class (gtk_widget_get_style_context (window->titlebar_side), "fm-titlebar-side");
++      gtk_style_context_add_class (gtk_widget_get_style_context (bar_content), "fm-titlebar-content");
++      gtk_style_context_add_class (context, "fm-split");
++      /* 7 px grab zone for the side pane divider (invisible: CSS paints nothing in it) */
++      gtk_paned_set_wide_handle (GTK_PANED (window->paned), TRUE);
++      gtk_style_context_add_class (gtk_widget_get_style_context (window->paned), "fm-main-paned");
++      gtk_box_pack_start (GTK_BOX (titlebar), window->titlebar_side, FALSE, FALSE, 0);
++      gtk_box_pack_start (GTK_BOX (titlebar), bar_content, TRUE, TRUE, 0);
++      gtk_window_set_titlebar (GTK_WINDOW (window), titlebar);
++      gtk_widget_show_all (titlebar);
++
++      gtk_box_pack_start (GTK_BOX (window->content_box), window->menubar, FALSE, FALSE, 0);
++      gtk_box_reorder_child (GTK_BOX (window->content_box), window->menubar, 0);
++      gtk_box_pack_start (GTK_BOX (window->content_box), window->location_toolbar, FALSE, FALSE, 0);
++      gtk_box_reorder_child (GTK_BOX (window->content_box), window->location_toolbar, 1);
++
++      /* the left bar follows the side pane's width, which never gets smaller than the window buttons need */
++      g_signal_connect (G_OBJECT (window->sidepane_box), "size-allocate", G_CALLBACK (thunar_window_sidepane_allocate), window);
++      /* ...and follows the paned's position directly while dragging: the allocation only changes during layout, one frame too late */
++      g_signal_connect (G_OBJECT (window->paned), "notify::position", G_CALLBACK (thunar_window_paned_position_changed), window);
++      if (g_getenv ("FM_DEBUG_SPLIT")) g_timeout_add (2500, fm_debug_cb, window);
++      if (g_getenv ("FM_DEBUG_SPLIT_ANIM")) { g_timeout_add (3000, fm_debug_toggle_cb, window); g_timeout_add (5000, fm_debug_toggle_cb, window); }
+     }
+ 
+   /* setup setting the location bar visibility on-demand */
+@@ -1225,6 +1287,13 @@ thunar_window_init (ThunarWindow *window)
+   window->signal_handler_id_history_changed = 0;
+ 
+   /* set the selected side pane */
++  if (window->titlebar_side != NULL) /* thunar-fm: never start with a hidden side pane */
++    {
++      if (last_side_pane == THUNAR_SIDEPANE_TYPE_HIDDEN_SHORTCUTS)
++        last_side_pane = THUNAR_SIDEPANE_TYPE_SHORTCUTS;
++      else if (last_side_pane == THUNAR_SIDEPANE_TYPE_HIDDEN_TREE)
++        last_side_pane = THUNAR_SIDEPANE_TYPE_TREE;
++    }
+   thunar_window_install_sidepane (window, last_side_pane);
+ 
+   /* ensure that all the view types are registered */
+@@ -2041,7 +2110,7 @@ thunar_window_csd_update (ThunarWindow *window)
+ 
+   header_bar = gtk_window_get_titlebar (GTK_WINDOW (window));
+ 
+-  if (header_bar == NULL)
++  if (header_bar == NULL || window->titlebar_side != NULL) /* thunar-fm: the split title bar has nothing to rearrange */
+     return FALSE;
+ 
+   g_object_ref (window->menubar);
+@@ -2155,11 +2224,108 @@ thunar_window_get_sidepane (ThunarWindow *window)
+ 
+ 
+ 
++static void
++thunar_window_sidepane_allocate (GtkWidget    *sidepane_box,
++                                 GdkRectangle *allocation,
++                                 ThunarWindow *window)
++{
++  if (window->titlebar_side == NULL)
++    return;
++
++  /* first call: nothing is forced yet, so the bar reports the width its buttons need */
++  if (window->titlebar_side_min == 0)
++    {
++      gint natural;
++      gtk_widget_get_preferred_width (window->titlebar_side, &window->titlebar_side_min, &natural);
++      gtk_widget_set_size_request (sidepane_box, window->titlebar_side_min, -1);
++    }
++
++  gtk_widget_set_size_request (window->titlebar_side, MAX (allocation->width, window->titlebar_side_min) + FM_HANDLE_HALF, -1);
++}
++
++
++
++static gboolean
++fm_debug_sample_cb (gpointer data)
++{
++  ThunarWindow *window = data;
++  static gint64 t0 = 0;
++  gint64        now = g_get_monotonic_time ();
++
++  if (t0 == 0 || now - t0 > 700000)
++    t0 = now;
++  {
++    GtkWidget *f = gtk_window_get_focus (GTK_WINDOW (window));
++    g_printerr ("[anim] +%3d ms pos=%d split=%d focus=%s in_current_view=%d\n", (gint) ((now - t0) / 1000), window->paned_notebooks != NULL ? gtk_paned_get_position (GTK_PANED (window->paned_notebooks)) : -1,
++                thunar_window_split_view_is_active (window), f != NULL ? G_OBJECT_TYPE_NAME (f) : "none", f != NULL && window->view != NULL && gtk_widget_is_ancestor (f, window->view));
++  }
++  return (now - t0) < 420000;
++}
++
++
++
++static gboolean
++fm_debug_toggle_cb (gpointer data)
++{
++  ThunarWindow *window = data;
++
++  g_printerr ("[anim] --- toggle (split active now: %d)\n", thunar_window_split_view_is_active (window));
++  thunar_window_action_toggle_split_view (window);
++  g_timeout_add (40, fm_debug_sample_cb, window);
++  return FALSE;
++}
++
++
++
++static gboolean
++fm_debug_cb (gpointer data)
++{
++  ThunarWindow *window = data;
++  gint sx = 0, sy = 0, cx = 0, cy = 0, tx = 0, ty = 0, px = 0, py = 0;
++  GtkWidget *top = gtk_widget_get_toplevel (GTK_WIDGET (window));
++  gtk_widget_translate_coordinates (window->sidepane_box, top, 0, 0, &sx, &sy);
++  gtk_widget_translate_coordinates (window->content_box, top, 0, 0, &cx, &cy);
++  gtk_widget_translate_coordinates (window->titlebar_side, top, 0, 0, &tx, &ty);
++  gtk_widget_translate_coordinates (window->paned, top, 0, 0, &px, &py);
++  g_printerr ("[split] pos=%d paned.x=%d sidebox x=%d w=%d | content_box x=%d => handle=%d | strip x=%d w=%d (ends %d) | sidebox ends %d\n", gtk_paned_get_position (GTK_PANED (window->paned)), px, sx,
++              gtk_widget_get_allocated_width (window->sidepane_box), cx, cx - sx - gtk_widget_get_allocated_width (window->sidepane_box), tx, gtk_widget_get_allocated_width (window->titlebar_side),
++              tx + gtk_widget_get_allocated_width (window->titlebar_side), sx + gtk_widget_get_allocated_width (window->sidepane_box));
++  if (g_getenv ("FM_DEBUG_SHOT"))
++    {
++      GdkWindow *gw = gtk_widget_get_window (top);
++      GdkPixbuf *pb = gw != NULL ? gdk_pixbuf_get_from_window (gw, 0, 0, gdk_window_get_width (gw), gdk_window_get_height (gw)) : NULL;
++      if (pb != NULL)
++        {
++          gdk_pixbuf_save (pb, g_getenv ("FM_DEBUG_SHOT"), "png", NULL, NULL);
++          g_object_unref (pb);
++        }
++    }
++  return FALSE;
++}
++
++
++
++static void
++thunar_window_paned_position_changed (GtkPaned    *paned,
++                                      GParamSpec  *pspec,
++                                      ThunarWindow *window)
++{
++  if (g_getenv ("FM_DEBUG_SPLIT")) g_printerr ("[split] position_changed pos=%d min=%d -> request %d\n", gtk_paned_get_position (paned), window->titlebar_side_min, MAX (gtk_paned_get_position (paned), window->titlebar_side_min) + FM_HANDLE_HALF);
++  if (window->titlebar_side != NULL)
++    gtk_widget_set_size_request (window->titlebar_side, MAX (gtk_paned_get_position (paned), window->titlebar_side_min) + FM_HANDLE_HALF, -1);
++}
++
++
++
+ static gboolean
+ thunar_window_toggle_sidepane (ThunarWindow *window)
+ {
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+ 
++  /* thunar-fm: the side pane is never hidden (the title bar's window buttons sit above it) */
++  if (window->titlebar_side != NULL)
++    return TRUE;
++
+   /* invert the sidepane type hidden status */
+   switch (window->sidepane_type)
+     {
+@@ -3972,6 +4138,165 @@ thunar_window_action_reload (ThunarWindow *window,
+ 
+ 
+ 
++typedef struct
++{
++  ThunarWindow *window;
++  gint          from;
++  gint          to;
++  gint64        start;
++  gboolean      closing;
++} FmSplitAnim;
++
++
++
++static gboolean
++fm_split_anim_tick (GtkWidget     *widget,
++                    GdkFrameClock *clock,
++                    gpointer       data)
++{
++  FmSplitAnim *a = data;
++  ThunarWindow *window = a->window;
++  gint64       now = gdk_frame_clock_get_frame_time (clock);
++  gdouble      t, e;
++
++  if (a->start == 0)
++    a->start = now;
++  t = (gdouble) (now - a->start) / (1000.0 * FM_SPLIT_ANIM_MS);
++  if (t > 1.0)
++    t = 1.0;
++  e = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t); /* ease-out cubic */
++  gtk_paned_set_position (GTK_PANED (window->paned_notebooks), a->from + (gint) ((a->to - a->from) * e));
++
++  if (t < 1.0)
++    return G_SOURCE_CONTINUE;
++
++  window->split_anim_tick = 0;
++  if (a->closing)
++    thunar_window_split_view_close_now (window);
++  else
++    {
++      gtk_paned_set_position (GTK_PANED (window->paned_notebooks), a->to);
++      /* the new view asked for the focus while its pane was still collapsed, which GTK ignores: take it now, so plain Tab (pane switch) works at once */
++      gtk_widget_grab_focus (window->view);
++    }
++  fm_split_set_shrink (window, FALSE);
++  return G_SOURCE_REMOVE;
++}
++
++
++
++/* while the slide runs the panes may shrink to nothing (their normal minimum width would stop the divider early and make the pane pop away at the end) */
++static void
++fm_split_set_shrink (ThunarWindow *window,
++                     gboolean      shrink)
++{
++  if (window->notebook_left != NULL && gtk_widget_get_parent (window->notebook_left) == window->paned_notebooks)
++    gtk_container_child_set (GTK_CONTAINER (window->paned_notebooks), window->notebook_left, "shrink", shrink, NULL);
++  if (window->notebook_right != NULL && gtk_widget_get_parent (window->notebook_right) == window->paned_notebooks)
++    gtk_container_child_set (GTK_CONTAINER (window->paned_notebooks), window->notebook_right, "shrink", shrink, NULL);
++}
++
++
++
++/* slides the split divider from [from] to [to]; the first frame is set right away so there is no flash of the end state */
++static void
++fm_split_anim_start (ThunarWindow *window,
++                     gint          from,
++                     gint          to,
++                     gboolean      closing)
++{
++  FmSplitAnim *a = g_new0 (FmSplitAnim, 1);
++
++  a->window = window;
++  a->from = from;
++  a->to = to;
++  a->closing = closing;
++  fm_split_set_shrink (window, TRUE);
++  gtk_paned_set_position (GTK_PANED (window->paned_notebooks), from);
++  window->split_anim_tick = gtk_widget_add_tick_callback (window->paned_notebooks, fm_split_anim_tick, a, g_free);
++}
++
++
++
++static gboolean
++fm_split_anim_enabled (ThunarWindow *window)
++{
++  gboolean enabled = TRUE;
++
++  if (g_getenv ("FM_SPLIT_NOANIM")) /* debug: compare with the unanimated path */
++    return FALSE;
++  g_object_get (gtk_widget_get_settings (GTK_WIDGET (window)), "gtk-enable-animations", &enabled, NULL);
++  return enabled && gtk_widget_get_mapped (window->paned_notebooks);
++}
++
++
++
++/* the divider position with the right (or bottom) pane fully collapsed */
++static gint
++fm_split_far_edge (ThunarWindow *window)
++{
++  GtkAllocation a;
++
++  gtk_widget_get_allocation (window->paned_notebooks, &a);
++  return gtk_orientable_get_orientation (GTK_ORIENTABLE (window->paned_notebooks)) == GTK_ORIENTATION_HORIZONTAL ? a.width : a.height;
++}
++
++
++
++static void
++thunar_window_split_view_sync_button (ThunarWindow *window)
++{
++  if (thunar_window_split_view_is_active (window) != gtk_toggle_tool_button_get_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_split_view)))
++    {
++      g_signal_handlers_block_by_func (window->location_toolbar_item_split_view, get_action_entry (THUNAR_WINDOW_ACTION_VIEW_SPLIT)->callback, window);
++      gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_split_view), thunar_window_split_view_is_active (window));
++      g_signal_handlers_unblock_by_func (window->location_toolbar_item_split_view, get_action_entry (THUNAR_WINDOW_ACTION_VIEW_SPLIT)->callback, window);
++    }
++}
++
++
++
++/* the actual closing of one split pane (after the confirmation and the slide-out) */
++static void
++thunar_window_split_view_close_now (ThunarWindow *window)
++{
++  GtkWidget *notebook_to_close = window->notebook_selected == window->notebook_left ? window->notebook_right : window->notebook_left;
++
++  window->split_closing = TRUE;
++  gtk_widget_destroy (notebook_to_close);
++  if (window->notebook_selected == window->notebook_left)
++    window->notebook_right = NULL;
++  else if (window->notebook_selected == window->notebook_right)
++    window->notebook_left = NULL;
++  gtk_notebook_set_show_border (GTK_NOTEBOOK (window->notebook_selected), FALSE);
++
++  /* the survivor always goes back to the left slot, so the next split opens its new pane on the right
++   * instead of on whichever side happens to be free */
++  if (window->notebook_left == NULL && window->notebook_right != NULL)
++    {
++      GtkWidget *survivor = window->notebook_right;
++
++      g_object_ref (survivor);
++      gtk_container_remove (GTK_CONTAINER (window->paned_notebooks), survivor);
++      gtk_paned_pack1 (GTK_PANED (window->paned_notebooks), survivor, TRUE, FALSE);
++      window->notebook_left = survivor;
++      window->notebook_right = NULL;
++      g_object_unref (survivor);
++    }
++  gtk_style_context_remove_class (gtk_widget_get_style_context (window->notebook_selected), "split-view-inactive-pane");
++
++  /* the remaining view gets the focus (the pane that had it may be gone, or the toolbar button has it) */
++  gtk_widget_grab_focus (window->view);
++
++  g_signal_handlers_disconnect_by_func (window->paned_notebooks, thunar_window_save_paned_notebooks, window);
++  g_signal_handlers_disconnect_by_func (window->paned_notebooks, thunar_window_paned_notebooks_button_press_event, NULL);
++
++  window->split_closing = FALSE;
++  thunar_window_split_view_sync_button (window);
++}
++
++
++
+ static gboolean
+ thunar_window_action_toggle_split_view (ThunarWindow *window)
+ {
+@@ -3983,6 +4308,10 @@ thunar_window_action_toggle_split_view (ThunarWindow *window)
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+   _thunar_return_val_if_fail (window->view_type != G_TYPE_NONE, FALSE);
+ 
++  /* thunar-fm: ignore toggles while the slide runs, and the one a closing pane asks for while it is being destroyed */
++  if (window->split_anim_tick != 0 || window->split_closing)
++    return TRUE;
++
+   if (thunar_window_split_view_is_active (window))
+     {
+       GtkWidget *notebook_to_close = window->notebook_selected == window->notebook_left ? window->notebook_right : window->notebook_left;
+@@ -3998,33 +4327,15 @@ thunar_window_action_toggle_split_view (ThunarWindow *window)
+             return TRUE;
+         }
+ 
+-      gtk_widget_destroy (notebook_to_close);
+-      if (window->notebook_selected == window->notebook_left)
+-        window->notebook_right = NULL;
+-      else if (window->notebook_selected == window->notebook_right)
+-        window->notebook_left = NULL;
+-      gtk_notebook_set_show_border (GTK_NOTEBOOK (window->notebook_selected), FALSE);
+-
+-      /* the survivor always goes back to the left slot, so the next split opens its new pane on the right
+-       * instead of on whichever side happens to be free */
+-      if (window->notebook_left == NULL && window->notebook_right != NULL)
++      /* thunar-fm: slide the pane out first (right/bottom pane: divider to the far edge, left/top pane: to 0), then close it */
++      if (fm_split_anim_enabled (window))
+         {
+-          GtkWidget *survivor = window->notebook_right;
+-
+-          g_object_ref (survivor);
+-          gtk_container_remove (GTK_CONTAINER (window->paned_notebooks), survivor);
+-          gtk_paned_pack1 (GTK_PANED (window->paned_notebooks), survivor, TRUE, FALSE);
+-          window->notebook_left = survivor;
+-          window->notebook_right = NULL;
+-          g_object_unref (survivor);
++          fm_split_anim_start (window, gtk_paned_get_position (GTK_PANED (window->paned_notebooks)),
++                               notebook_to_close == window->notebook_right ? fm_split_far_edge (window) : 0, TRUE);
++          return TRUE;
+         }
+-      gtk_style_context_remove_class (gtk_widget_get_style_context (window->notebook_selected), "split-view-inactive-pane");
+-
+-      /* the remaining view gets the focus (the pane that had it may be gone, or the toolbar button has it) */
+-      gtk_widget_grab_focus (window->view);
+ 
+-      g_signal_handlers_disconnect_by_func (window->paned_notebooks, thunar_window_save_paned_notebooks, window);
+-      g_signal_handlers_disconnect_by_func (window->paned_notebooks, thunar_window_paned_notebooks_button_press_event, NULL);
++      thunar_window_split_view_close_now (window);
+     }
+   else
+     {
+@@ -4046,7 +4357,10 @@ thunar_window_action_toggle_split_view (ThunarWindow *window)
+           /* prevent notebook expand on tab creation */
+           last_splitview_separator_position = thunar_gtk_orientable_get_center_pos (GTK_ORIENTABLE (window->paned_notebooks));
+         }
+-      gtk_paned_set_position (GTK_PANED (window->paned_notebooks), last_splitview_separator_position);
++      if (fm_split_anim_enabled (window))
++        fm_split_anim_start (window, fm_split_far_edge (window) - FM_SPLIT_SLIVER, last_splitview_separator_position, FALSE); /* thunar-fm: slide in, from a sliver: a pane squeezed to nothing is hidden by GtkPaned, and a hidden widget loses the focus */
++      else
++        gtk_paned_set_position (GTK_PANED (window->paned_notebooks), last_splitview_separator_position);
+ 
+       /* focus the new pane instead of switching back to the first notebook: the insert above
+        * already made the new view the current one, so only the pane indication and the focus are left to do */
+@@ -4058,12 +4372,7 @@ thunar_window_action_toggle_split_view (ThunarWindow *window)
+       g_signal_connect (window->paned_notebooks, "button-press-event", G_CALLBACK (thunar_window_paned_notebooks_button_press_event), NULL);
+     }
+ 
+-  if (thunar_window_split_view_is_active (window) != gtk_toggle_tool_button_get_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_split_view)))
+-    {
+-      g_signal_handlers_block_by_func (window->location_toolbar_item_split_view, get_action_entry (THUNAR_WINDOW_ACTION_VIEW_SPLIT)->callback, window);
+-      gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_split_view), thunar_window_split_view_is_active (window));
+-      g_signal_handlers_unblock_by_func (window->location_toolbar_item_split_view, get_action_entry (THUNAR_WINDOW_ACTION_VIEW_SPLIT)->callback, window);
+-    }
++  thunar_window_split_view_sync_button (window);
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;
+@@ -4288,7 +4597,7 @@ thunar_window_action_menubar_changed (ThunarWindow *window)
+   window->menubar_visible = !window->menubar_visible;
+ 
+   gtk_widget_set_visible (window->menubar, window->menubar_visible);
+-  gtk_widget_set_visible (window->location_toolbar_item_menu, !window->menubar_visible);
++  gtk_widget_set_visible (window->location_toolbar_item_menu, window->titlebar_side == NULL && !window->menubar_visible);
+ 
+   g_object_set (G_OBJECT (window->preferences), "last-menubar-visible", window->menubar_visible, NULL);
+ 
+@@ -6825,7 +7134,7 @@ thunar_window_location_toolbar_create (ThunarWindow *window)
+   gtk_widget_show_all (window->location_toolbar);
+ 
+   /* only show the menu button when the menubar is hidden */
+-  gtk_widget_set_visible (window->location_toolbar_item_menu, !window->menubar_visible);
++  gtk_widget_set_visible (window->location_toolbar_item_menu, window->titlebar_side == NULL && !window->menubar_visible);
+ 
+   /* add the location bar itself after gtk_widget_show_all to not mess with the visibility of the location buttons */
+   gtk_container_add (GTK_CONTAINER (tool_item), window->location_bar);
+@@ -6841,7 +7150,12 @@ thunar_window_update_location_toolbar (ThunarWindow *window)
+ {
+   gtk_widget_destroy (window->location_toolbar);
+   thunar_window_location_toolbar_create (window);
+-  if (gtk_window_get_titlebar (GTK_WINDOW (window)) == NULL)
++  if (window->titlebar_side != NULL)
++    {
++      gtk_box_pack_start (GTK_BOX (window->content_box), window->location_toolbar, FALSE, FALSE, 0);
++      gtk_box_reorder_child (GTK_BOX (window->content_box), window->location_toolbar, 1);
++    }
++  else if (gtk_window_get_titlebar (GTK_WINDOW (window)) == NULL)
+     gtk_grid_attach (GTK_GRID (window->grid), window->location_toolbar, 0, 1, 1, 1);
+   thunar_window_csd_update (window);
+ }

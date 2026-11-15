@@ -18,57 +18,6 @@
 	<video-files/>
 </action>
 <action>
-	<icon>document-new</icon>
-	<name>New File</name>
-	<submenu></submenu>
-	<unique-id>1792200000000000-2</unique-id>
-	<command>env -u LD_PRELOAD GTK_THEME=fm-sample "$HOME/.local/bin/fm-newitem" file %F</command>
-	<description>Create an empty file in the current folder</description>
-	<range>*</range>
-	<patterns>*</patterns>
-	<startup-notify/>
-	<directories/>
-	<audio-files/>
-	<image-files/>
-	<other-files/>
-	<text-files/>
-	<video-files/>
-</action>
-<action>
-	<icon>edit-clear</icon>
-	<name>Shred</name>
-	<submenu></submenu>
-	<unique-id>1792200000000000-3</unique-id>
-	<command>env -u LD_PRELOAD -u GTK_THEME sh -c 'p=$PWD; for f; do shift; [ "$f" = "$p" ] || set -- "$@" "$f"; done; [ $# -gt 0 ] || { zenity --info --text="Select items to shred first."; exit 0; }; GTK_THEME=fm-sample "$HOME/.local/bin/fm-confirm" "Shred?" Shred || exit 0; if out=$(bleachbit --shred "$@" 2&gt;&amp;1); then zenity --info --title="Shred" --text="Done" --timeout=1; else zenity --error --title="Shred" --text="Shred failed:\n$out"; fi' sh %F</command>
-	<description>Overwrite and delete the selection with BleachBit (asks first)</description>
-	<range>*</range>
-	<patterns>*</patterns>
-	<startup-notify/>
-	<directories/>
-	<audio-files/>
-	<image-files/>
-	<other-files/>
-	<text-files/>
-	<video-files/>
-</action>
-<action>
-	<icon>folder-new</icon>
-	<name>New Folder</name>
-	<submenu></submenu>
-	<unique-id>1792200000000000-4</unique-id>
-	<command>env -u LD_PRELOAD GTK_THEME=fm-sample "$HOME/.local/bin/fm-newitem" dir %F</command>
-	<description>Create a folder in the current folder</description>
-	<range>*</range>
-	<patterns>*</patterns>
-	<startup-notify/>
-	<directories/>
-	<audio-files/>
-	<image-files/>
-	<other-files/>
-	<text-files/>
-	<video-files/>
-</action>
-<action>
 	<icon>utilities-terminal</icon>
 	<name>Open in Terminal</name>
 	<submenu></submenu>
