@@ -1,0 +1,41 @@
+--- hooks.c.pre-sizeepoch	2026-11-25 19:20:06.453656863 -0500
++++ hooks.c	2026-11-25 19:20:17.049433795 -0500
+@@ -869,7 +869,8 @@
+ extern void *thunarx_file_info_get_location(void *);
+ extern int thunarx_file_info_is_directory(void *);
+ extern void gtk_widget_queue_draw(void *), gtk_widget_queue_resize(void *);
+-typedef struct { gint64 bytes, mtime; gint64 stamp; int busy; } FSize;
++typedef struct { gint64 bytes, mtime; gint64 stamp; int busy; int epoch; } FSize;
++static volatile int fs_epoch;   /* bumped whenever a row is inserted into / deleted from a file list: totals older than 1.5 s are then recomputed on the next draw (the old value stays visible meanwhile) */
+ static GHashTable *fsizes; static GMutex fs_lock; static GThreadPool *fs_pool;
+ typedef struct { char *uri; void *view, *model; } FJob;
+ /* Sorting by Size must use the same recursive totals the column shows (Thunar sorts folders by item count). A finished total re-sorts the model once (debounced) when it is sorted by Size. */
+@@ -916,7 +917,8 @@
+     if (!fsizes) { fsizes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free); fs_pool = g_thread_pool_new(fs_work, NULL, 2, FALSE, NULL); }
+     FSize *e = g_hash_table_lookup(fsizes, uri);
+     if (!e) { e = g_new0(FSize, 1); g_hash_table_insert(fsizes, g_strdup(uri), e); start = e->busy = 1; }
+-    else if (!e->busy && now - e->stamp > 60 * G_USEC_PER_SEC) start = e->busy = 1;
++    else if (!e->busy && (now - e->stamp > 60 * G_USEC_PER_SEC || (e->epoch != fs_epoch && now - e->stamp > 1500000))) start = e->busy = 1;
++    e->epoch = fs_epoch;
+     have = e->stamp != 0; bytes = e->bytes; if (mtime_out) *mtime_out = e->mtime;
+     g_mutex_unlock(&fs_lock);
+     if (start) { FJob *j = g_new0(FJob, 1); j->uri = g_strdup(uri); j->view = view ? g_object_ref(view) : NULL; j->model = model ? g_object_ref(model) : NULL; g_thread_pool_push(fs_pool, j, NULL); }
+@@ -926,7 +928,18 @@
+     gint64 b; int st = fs_get(loc, view, gtk_tree_view_get_model(view), &b, NULL);
+     return st == 0 ? NULL : st == 2 ? g_format_size(b) : g_strdup("...");
+ }
++typedef struct { void *view; } FSlot;   /* weak pointer to the view; released with the model */
++static void fs_slot_free(gpointer p) { FSlot *sl = p; if (sl->view) g_object_remove_weak_pointer(sl->view, &sl->view); g_free(sl); }
++static gboolean fs_epoch_redraw(gpointer m) { FSlot *sl = g_object_get_data(m, "fm-view"); void *v = sl ? sl->view : NULL; g_object_set_data(m, "fm-epoch-t", NULL); if (v) gtk_widget_queue_draw(v); g_object_unref(m); return G_SOURCE_REMOVE; }
++static void fs_rows_changed(void *model, void *a, void *b, gpointer u) {
++    g_atomic_int_inc(&fs_epoch);
++    if (!g_object_get_data(model, "fm-epoch-t")) { g_object_set_data(model, "fm-epoch-t", (gpointer)1); g_timeout_add(1800, fs_epoch_redraw, g_object_ref(model)); }
++}
+ static void size_cell_func(void *col, void *cell, void *model, TIter *it, gpointer view) {
++    if (!g_object_get_data(model, "fm-view")) {   /* once per model: a deletion / drop / new file invalidates the cached totals */
++        FSlot *sl = g_new0(FSlot, 1); sl->view = view; g_object_add_weak_pointer(view, &sl->view); g_object_set_data_full(model, "fm-view", sl, fs_slot_free);
++        g_signal_connect(model, "row-deleted", G_CALLBACK(fs_rows_changed), NULL); g_signal_connect(model, "row-inserted", G_CALLBACK(fs_rows_changed), NULL);
++    }
+     int fc = GPOINTER_TO_INT(g_object_get_data(model, "fm-filecol"));
+     if (!fc) {
+         fc = -1; for (int i = 0, n = gtk_tree_model_get_n_columns(model); i < n; i++) if (!strcmp(g_type_name(gtk_tree_model_get_column_type(model, i)), "ThunarFile")) { fc = i + 1; break; }

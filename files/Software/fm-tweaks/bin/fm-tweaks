@@ -84,6 +84,9 @@ KEYS = [
     ('smplayer', 'smcontrolicon', '', 'color?', 'SMPlayer main control bar icons (empty = icons stay as shipped)'),
     ('smplayer', 'smfloaticon', '', 'color?', 'SMPlayer floating control bar icons (empty = icons stay as shipped)'),
     ('thunar', 'inactivetext', '0.53',  'float',  'Thunar: opacity of the inactive split pane (lower = dimmer)'),
+    ('thunar', 'edge_side', '0.11', 'float', 'Thunar: light edge (white alpha) along the left of the Places sidebar, the raised look (0 = off)'),
+    ('thunar', 'edge_row', '0.18', 'float', 'Thunar: light edge (white alpha) on the left of selected rows (file list + sidebar) (0 = off)'),
+    ('thunar', 'edge_rowtop', '0.13', 'float', 'Thunar: light edge (white alpha) on the top of selected rows (0 = off)'),
 ]
 BYKEY = {k[1]: k for k in KEYS}
 HEX = re.compile(r'^#?([0-9a-fA-F]{6})$')
@@ -203,6 +206,7 @@ def tokens(e):
                                  'text', 'sidebartext', 'buttontext', 'statustext', 'button', 'sidebarhl', 'hltext', 'titlebar', 'headertext',
                                  'playlisttext', 'controlbg', 'controlknob', 'floatbg', 'floattext', 'floatknob', 'menuhltext', 'menuborder')}
     t['inactivetext'] = e['inactivetext']
+    for k in ('edge_side', 'edge_row', 'edge_rowtop'): t[k] = e[k]
     t['rowhover'] = e['rowhovercss']
     # Thunar paints the file-view selection as accent_bg_color at 50% alpha over the view colour: accent_paint = 2*accent - view (clamped), so it lands on the swatch
     t['accent_paint'] = '#' + ''.join('%02x' % max(0, min(255, 2 * int(e['accent'][i:i + 2], 16) - int(e['view'][i:i + 2], 16))) for i in (0, 2, 4))

@@ -1,0 +1,21 @@
+--- a/gdk/gdkwindow.c	2026-11-15 03:33:44.069359487 -0500
++++ b/gdk/gdkwindow.c	2026-11-15 03:33:44.086728514 -0500
+@@ -3554,7 +3554,17 @@
+     cairo_set_source_rgb (cr, 0, 0, 0);
+ 
+   cairo_set_operator (cr, CAIRO_OPERATOR_SOURCE);
+-  gdk_cairo_region (cr, window->current_paint.region);
++  if (window->opaque_region != NULL)
++    {
++      /* private (Thunar-only) build: the toplevel's opaque region is repainted by an opaque background every frame, so clearing it first
++       * is wasted work (a full-window fill per frame at 2x). Only the corners / shadow edges still need the clear. */
++      cairo_region_t *clear = cairo_region_copy (window->current_paint.region);
++      cairo_region_subtract (clear, window->opaque_region);
++      gdk_cairo_region (cr, clear);
++      cairo_region_destroy (clear);
++    }
++  else
++    gdk_cairo_region (cr, window->current_paint.region);
+   cairo_fill (cr);
+ 
+   cairo_destroy (cr);

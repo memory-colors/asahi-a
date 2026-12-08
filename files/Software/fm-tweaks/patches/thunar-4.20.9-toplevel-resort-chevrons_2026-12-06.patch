@@ -1,0 +1,11 @@
+--- a/thunar/thunar-tree-view-model.c
++++ b/thunar/thunar-tree-view-model.c
+@@ -2965,7 +2965,7 @@
+             }
+           else
+             {
+-              path = gtk_tree_path_new_first ();
++              path = gtk_tree_path_new ();
+               gtk_tree_model_rows_reordered (GTK_TREE_MODEL (model), path, NULL, new_order);
+               gtk_tree_path_free (path);
+             }

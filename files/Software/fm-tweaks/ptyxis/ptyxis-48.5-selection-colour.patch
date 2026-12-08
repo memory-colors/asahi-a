@@ -1,0 +1,42 @@
+diff --git a/src/ptyxis-palette.c b/src/ptyxis-palette.c
+index 7743e98..9297104 100644
+--- a/src/ptyxis-palette.c
++++ b/src/ptyxis-palette.c
+@@ -312,6 +312,10 @@ ptyxis_palette_load_face (const char         *path,
+ 
+   ptyxis_palette_load_color (path, &face->cursor_fg, key_file, scheme, "CursorForeround", NULL);
+ 
++  /* local patch: optional selection colours (alpha 0 = VTE default) */
++  ptyxis_palette_load_color (path, &face->highlight_bg, key_file, scheme, "HighlightBackground", NULL);
++  ptyxis_palette_load_color (path, &face->highlight_fg, key_file, scheme, "HighlightForeground", NULL);
++
+   if (FALSE ||
+       !ptyxis_palette_load_color (path, &face->foreground, key_file, scheme, "Foreground", error) ||
+       !ptyxis_palette_load_color (path, &face->background, key_file, scheme, "Background", error) ||
+diff --git a/src/ptyxis-palette.h b/src/ptyxis-palette.h
+index 70e9b12..6d78030 100644
+--- a/src/ptyxis-palette.h
++++ b/src/ptyxis-palette.h
+@@ -46,6 +46,8 @@ typedef struct _PtyxisPaletteFace
+   GdkRGBA titlebar_foreground;
+   GdkRGBA cursor_bg;
+   GdkRGBA cursor_fg;
++  GdkRGBA highlight_bg;
++  GdkRGBA highlight_fg;
+   GdkRGBA indexed[16];
+   union {
+     PtyxisPaletteScarf scarves[PTYXIS_PALETTE_N_SCARVES];
+diff --git a/src/ptyxis-terminal.c b/src/ptyxis-terminal.c
+index 4d350f9..9dfd011 100644
+--- a/src/ptyxis-terminal.c
++++ b/src/ptyxis-terminal.c
+@@ -126,6 +126,9 @@ ptyxis_terminal_update_colors (PtyxisTerminal *self)
+ 
+   self->background = face->background;
+ 
++  vte_terminal_set_color_highlight (VTE_TERMINAL (self), face->highlight_bg.alpha > 0 ? &face->highlight_bg : NULL);
++  vte_terminal_set_color_highlight_foreground (VTE_TERMINAL (self), face->highlight_fg.alpha > 0 ? &face->highlight_fg : NULL);
++
+   if (face->cursor_bg.alpha > 0)
+     {
+       vte_terminal_set_color_cursor (VTE_TERMINAL (self), &face->cursor_bg);

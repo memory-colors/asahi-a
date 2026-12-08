@@ -1,0 +1,31 @@
+--- a/gtk/gtktreeview.c
++++ b/gtk/gtktreeview.c
+@@ -312,6 +312,7 @@
+   GdkWindow *header_window;
+ 
+   GtkPixelCache *pixel_cache;
++  guint in_scroll_move : 1;   /* local patch: ignore the blanket invalidation gdk_window_scroll() causes */
+ 
+   /* CSS nodes */
+   GtkCssNode *header_node;
+@@ -2420,6 +2421,9 @@
+   gdk_window_get_user_data (window, &widget);
+   tree_view = GTK_TREE_VIEW (widget);
+ 
++  if (tree_view->priv->in_scroll_move)
++    return;
++
+   y = gtk_adjustment_get_value (tree_view->priv->vadjustment);
+   cairo_region_translate (region,
+ 			  0, y);
+@@ -11389,7 +11393,10 @@
+ 		       - gtk_adjustment_get_value (tree_view->priv->hadjustment),
+ 		       0);
+       dy = tree_view->priv->dy - (int) gtk_adjustment_get_value (tree_view->priv->vadjustment);
++      /* local patch: scrolling does not change the rows' pixels, so keep the pixel cache valid (it repositions + repaints only the exposed strip) */
++      tree_view->priv->in_scroll_move = TRUE;
+       gdk_window_scroll (tree_view->priv->bin_window, 0, dy);
++      tree_view->priv->in_scroll_move = FALSE;
+ 
+       if (dy != 0)
+         {

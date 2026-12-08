@@ -1,0 +1,89 @@
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -5624,17 +5624,34 @@
+   _thunar_return_if_fail (G_IS_FILE (root_file));
+   _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
+ 
+-  /* nothing to do if we don't have a current directory */
+-  if (G_UNLIKELY (window->current_directory == NULL))
+-    return;
++  /* fm-tweaks 2026-11-24: EVERY view (both split panes, every tab), not only the active one, must leave the device,
++   * otherwise the other pane shows a 'Failed to open directory' error once the drive is gone */
++  {
++    GtkWidget *notebooks[2] = { window->notebook_left, window->notebook_right };
++    GFile     *home = thunar_g_file_new_for_home ();
++    ThunarFile *home_file = thunar_file_get (home, NULL);
++    guint       n, i;
+ 
+-  /* check if the file is the current directory or an ancestor of the current directory */
+-  if (g_file_equal (thunar_file_get_file (window->current_directory), root_file)
+-      || thunar_file_is_gfile_ancestor (window->current_directory, root_file))
+-    {
+-      /* change to the home folder */
+-      thunar_window_action_open_home (window);
+-    }
++    for (n = 0; n < 2; n++)
++      {
++        if (notebooks[n] == NULL)
++          continue;
++        for (i = 0; i < (guint) gtk_notebook_get_n_pages (GTK_NOTEBOOK (notebooks[n])); i++)
++          {
++            ThunarNavigator *nav = THUNAR_NAVIGATOR (gtk_notebook_get_nth_page (GTK_NOTEBOOK (notebooks[n]), i));
++            ThunarFile      *dir = thunar_navigator_get_current_directory (nav);
++
++            if (dir == NULL || home_file == NULL)
++              continue;
++            if (g_file_equal (thunar_file_get_file (dir), root_file)
++                || thunar_file_is_gfile_ancestor (dir, root_file))
++              thunar_navigator_change_directory (nav, home_file);
++          }
++      }
++    if (home_file != NULL)
++      g_object_unref (home_file);
++    g_object_unref (home);
++  }
+ }
+ 
+ 
+--- a/thunar/thunar-standard-view.c
++++ b/thunar/thunar-standard-view.c
+@@ -3899,6 +3899,39 @@
+   if (G_UNLIKELY (file == NULL))
+     return;
+ 
++  /* fm-tweaks 2026-11-24: a directory under a removable-media mount point whose mount is gone (drive ejected/unplugged while
++   * this view showed it) is not an error worth a dialog: quietly fall back to the home folder */
++  if (error != NULL && error->domain == G_IO_ERROR
++      && (error->code == G_IO_ERROR_NOT_FOUND || error->code == G_IO_ERROR_PERMISSION_DENIED
++          || error->code == G_IO_ERROR_NOT_MOUNTED || error->code == G_IO_ERROR_NOT_DIRECTORY))
++    {
++      gchar *path = g_file_get_path (thunar_file_get_file (file));
++
++      if (path != NULL && (g_str_has_prefix (path, "/run/media/") || g_str_has_prefix (path, "/media/")))
++        {
++          GMount *mount = g_file_find_enclosing_mount (thunar_file_get_file (file), NULL, NULL);
++
++          if (mount != NULL)
++            g_object_unref (mount);
++          else
++            {
++              GFile      *home = thunar_g_file_new_for_home ();
++              ThunarFile *home_file = thunar_file_get (home, NULL);
++
++              g_object_unref (home);
++              g_free (path);
++              if (home_file != NULL)
++                {
++                  thunar_navigator_change_directory (THUNAR_NAVIGATOR (standard_view), home_file);
++                  g_object_unref (home_file);
++                  return;
++                }
++              path = NULL;
++            }
++        }
++      g_free (path);
++    }
++
+   /* inform the user about the problem */
+   thunar_dialogs_show_error (GTK_WIDGET (standard_view), error,
+                              _("Failed to open directory \"%s\""),

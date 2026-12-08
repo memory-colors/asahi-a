@@ -288,9 +288,19 @@ fi
 
 SQUASH_IMG="${STAGING}/squashfs.img"
 NEW_INITRD="${STAGING}/initramfs-golden.img"
-KVER="$(uname -r)"
-VMLINUZ="/boot/vmlinuz-${KVER}"
+# KERNEL CHOICE (changed 2026-11-23): B is an exact replica of A's daily setup, which boots the custom GPU kernel
+# (7.2.2-display-driver-g15, image in /boot/g15/Image, NOT a normal /boot/vmlinuz-*). If that image exists B uses it with
+# A's g15-GDM boot arguments (minus root=/ro/rootflags, which are replaced by the live-squash ones). Set B_KERNEL=stock to
+# use the RUNNING stock kernel the old way (uname -r + /boot/vmlinuz-*).
+G15_KVER="7.2.2-display-driver-g15"
+if [ "${B_KERNEL:-g15}" != "stock" ] && [ -f /boot/g15/Image ] && [ -d "/lib/modules/${G15_KVER}" ]; then
+    KVER="$G15_KVER"; VMLINUZ="/boot/g15/Image"
+    KARGS="fw_devlink=permissive loglevel=2 systemd.show_status=false systemd.unit=graphical.target systemd.wants=g15-load-gdm.service security=selinux enforcing=0 selinux=1 systemd.mask=selinux-autorelabel-mark.service"
+else
+    KVER="$(uname -r)"; VMLINUZ="/boot/vmlinuz-${KVER}"; KARGS=""
+fi
 [ -f "$VMLINUZ" ] || { echo "Kernel $VMLINUZ missing" >&2; exit 1; }
+[ -f "/lib/modules/${KVER}/modules.dep" ] || { echo "Modules for $KVER missing (no depmod?)" >&2; exit 1; }
 
 echo "Kernel version : $KVER"
 echo "B root part    : $ROOT_PART"
@@ -533,6 +543,15 @@ if [ "$ROOT_BYTES" -gt 0 ] && [ $((NEED_KB * 1024 * 100)) -gt $((ROOT_BYTES * 95
     exit 1
 fi
 
+# DRY RUN (added 2026-11-23): DRY_RUN=1 builds the real squash and runs the exact fit check above, then stops BEFORE anything on B is touched
+# (no wipe, no flash). Usage: sudo DRY_RUN=1 bash rebuild-golden-b.sh <B-root-part> <B-boot-part>
+if [ "${DRY_RUN:-0}" = "1" ]; then
+    echo
+    echo "DRY RUN OK: squashfs $((NEED_KB/1024))M vs B root $((ROOT_BYTES/1024/1024))M (limit 95% = $((ROOT_BYTES/1024/1024*95/100))M). Kernel that would be flashed: $KVER ($VMLINUZ). B was NOT touched."
+    rm -f "$SQUASH_IMG"
+    exit 0
+fi
+
 echo
 echo "== Step 3: verify the stripped fstab actually landed (before touching B) =="
 CHECK_DIR="$(mktemp -d)"
@@ -665,7 +684,7 @@ title asahi_atomic
 version golden
 linux /vmlinuz-golden
 initrd /initramfs-golden.img
-options root=live:LABEL=${ROOT_LABEL} rd.live.dir=LiveOS rd.live.squashimg=squashfs.img rhgb quiet
+options root=live:LABEL=${ROOT_LABEL} rd.live.dir=LiveOS rd.live.squashimg=squashfs.img rhgb quiet ${KARGS}
 id asahi-golden
 grub_users \$grub_users
 grub_arg --unrestricted

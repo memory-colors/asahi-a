@@ -1,0 +1,92 @@
+diff --git a/thunar/thunar-tree-view-model.c b/thunar/thunar-tree-view-model.c
+index 93b011c..1e4313a 100644
+--- a/thunar/thunar-tree-view-model.c
++++ b/thunar/thunar-tree-view-model.c
+@@ -2284,6 +2284,70 @@ thunar_tree_view_model_node_drop_dummy_child (Node *node)
+ 
+ 
+ 
++/* An empty folder gets no chevron, and while it is collapsed nobody watches it, so putting something into it changed nothing on screen.
++ * Watch it (the monitor hangs on the ThunarFile itself, no tree node is touched) and, when something shows up, reload the file from an idle callback:
++ * its "changed" signal runs the model's existing path that adds the dummy child and the chevron. */
++static void
++thunar_tree_view_model_watch_empty (ThunarFile *file);
++
++static gboolean
++thunar_tree_view_model_empty_idle (gpointer data)
++{
++  ThunarFile *file = THUNAR_FILE (data);
++
++  g_object_set_data (G_OBJECT (file), "fm-empty-mon", NULL); /* cancels the monitor */
++  if (thunar_file_is_directory (file))
++    {
++      thunar_file_reload (file);
++      if (thunar_file_is_empty_directory (file))
++        thunar_tree_view_model_watch_empty (file);
++    }
++  g_object_unref (file);
++  return G_SOURCE_REMOVE;
++}
++
++static void
++thunar_tree_view_model_empty_changed (GFileMonitor      *monitor,
++                                      GFile             *f,
++                                      GFile             *other,
++                                      GFileMonitorEvent  event,
++                                      ThunarFile        *file)
++{
++  if (event != G_FILE_MONITOR_EVENT_CREATED && event != G_FILE_MONITOR_EVENT_MOVED_IN)
++    return;
++  if (g_object_get_data (G_OBJECT (file), "fm-empty-mon") != monitor)
++    return;
++  g_object_set_data (G_OBJECT (file), "fm-empty-pending", GINT_TO_POINTER (1));
++  g_idle_add (thunar_tree_view_model_empty_idle, g_object_ref (file));
++}
++
++static void
++thunar_tree_view_model_monitor_free (gpointer data)
++{
++  GFileMonitor *monitor = data;
++
++  g_signal_handlers_disconnect_matched (monitor, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, thunar_tree_view_model_empty_changed, NULL);
++  g_file_monitor_cancel (monitor);
++  g_object_unref (monitor);
++}
++
++static void
++thunar_tree_view_model_watch_empty (ThunarFile *file)
++{
++  GFileMonitor *monitor;
++
++  if (!thunar_file_is_local (file) || g_object_get_data (G_OBJECT (file), "fm-empty-mon") != NULL)
++    return;
++
++  monitor = g_file_monitor_directory (thunar_file_get_file (file), G_FILE_MONITOR_NONE, NULL, NULL);
++  if (monitor == NULL)
++    return;
++  g_signal_connect (monitor, "changed", G_CALLBACK (thunar_tree_view_model_empty_changed), file);
++  g_object_set_data_full (G_OBJECT (file), "fm-empty-mon", monitor, thunar_tree_view_model_monitor_free);
++}
++
++
++
+ static Node *
+ thunar_tree_view_model_dir_add_file (Node       *node,
+                                      ThunarFile *file)
+@@ -2301,9 +2365,13 @@ thunar_tree_view_model_dir_add_file (Node       *node,
+   child = thunar_tree_view_model_new_node (file);
+   thunar_tree_view_model_node_add_child (node, child);
+ 
+-  if (thunar_file_is_directory (file)
+-      && !thunar_file_is_empty_directory (file))
+-    thunar_tree_view_model_node_add_dummy_child (child);
++  if (thunar_file_is_directory (file))
++    {
++      if (!thunar_file_is_empty_directory (file))
++        thunar_tree_view_model_node_add_dummy_child (child);
++      else
++        thunar_tree_view_model_watch_empty (file);
++    }
+ 
+   /* notify the model if a child has been added to previously empty folder */
+   if (node->ptr != NULL && node->n_children == 1)

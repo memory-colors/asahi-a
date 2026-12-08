@@ -164,10 +164,10 @@ paned paned > separator, paned paned > separator.wide { background-color: {{view
 scrollbar.overlay-indicator, scrollbar.overlay-indicator:not(.dragging):not(.hovering), scrollbar.overlay-indicator.hovering, scrollbar.overlay-indicator.dragging { opacity: 1; background-color: transparent; border-color: transparent; }
 scrollbar.overlay-indicator.vertical:not(.dragging):not(.hovering) slider, scrollbar.overlay-indicator.vertical.hovering slider, scrollbar.overlay-indicator.vertical.dragging slider,
 scrollbar.overlay-indicator.vertical slider:hover, scrollbar.overlay-indicator.vertical slider:hover:active {
-  min-width: 3px; margin: 2px 0; border: 1px solid transparent; border-radius: 10px; background-clip: padding-box; background-color: {{accent}}; }
+  min-width: 7px; min-height: 64px; margin: 2px 0; border: 1px solid transparent; border-radius: 10px; background-clip: padding-box; background-color: {{accent}}; }
 scrollbar.overlay-indicator.horizontal:not(.dragging):not(.hovering) slider, scrollbar.overlay-indicator.horizontal.hovering slider, scrollbar.overlay-indicator.horizontal.dragging slider,
 scrollbar.overlay-indicator.horizontal slider:hover, scrollbar.overlay-indicator.horizontal slider:hover:active {
-  min-height: 3px; margin: 0 2px; border: 1px solid transparent; border-radius: 10px; background-clip: padding-box; background-color: {{accent}}; }
+  min-height: 7px; min-width: 64px; margin: 0 2px; border: 1px solid transparent; border-radius: 10px; background-clip: padding-box; background-color: {{accent}}; }
 
 /* dialogs (e.g. permanent-delete confirm): the default button (Enter) uses the highlight color, others stay grey */
 messagedialog button.default, dialog button.default, button.text-button.default, messagedialog button.default:focus, dialog button.default:focus { background-color: {{accent}}; background-image: none; color: {{hltext}}; border-color: {{accent}}; box-shadow: none; }

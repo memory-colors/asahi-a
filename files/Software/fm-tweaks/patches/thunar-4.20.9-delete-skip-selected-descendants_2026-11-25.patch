@@ -1,0 +1,82 @@
+--- /dev/shm/thunar-io-jobs.c.orig	2026-11-25 14:28:27.669053185 -0500
++++ thunar-io-jobs.c	2026-11-25 14:28:44.316492803 -0500
+@@ -481,6 +481,30 @@
+ 
+ 
+ 
++/* 2026-11-25 (fm-tweaks): with expanded folders in the details view the selection can hold a folder AND files/folders inside it. Deleting/trashing the parent first
++ * makes every child "not found" afterwards (error dialog). Return a shallow copy of FILE_LIST without any entry that lies inside another entry of the list. */
++static GList *
++_tij_prune_descendants (GList *file_list)
++{
++  GList *result = NULL, *a, *b;
++
++  for (a = file_list; a != NULL; a = a->next)
++    {
++      gboolean inside = FALSE;
++
++      for (b = file_list; b != NULL && !inside; b = b->next)
++        if (a != b && G_IS_FILE (a->data) && G_IS_FILE (b->data) && !g_file_equal (a->data, b->data) && g_file_has_prefix (a->data, b->data))
++          inside = TRUE;
++
++      if (!inside)
++        result = g_list_prepend (result, a->data);
++    }
++
++  return g_list_reverse (result);
++}
++
++
++
+ static gboolean
+ _thunar_io_jobs_unlink (ThunarJob *job,
+                         GArray    *param_values,
+@@ -492,6 +516,7 @@
+   GFileInfo            *info;
+   GError               *err = NULL;
+   GList                *file_list;
++  GList                *pruned;
+   GList                *lp;
+   gchar                *base_name;
+   gchar                *display_name;
+@@ -508,8 +533,10 @@
+   /* tell the user that we're preparing to unlink the files */
+   exo_job_info_message (EXO_JOB (job), _("Preparing..."));
+ 
+-  /* recursively collect files for removal, not following any symlinks */
+-  file_list = _tij_collect_nofollow (job, file_list, TRUE, &err);
++  /* recursively collect files for removal, not following any symlinks (entries inside another selected folder are left out: removing the folder removes them) */
++  pruned = _tij_prune_descendants (file_list);
++  file_list = _tij_collect_nofollow (job, pruned, TRUE, &err);
++  g_list_free (pruned);
+ 
+   /* free the file list and fail if there was an error or the job was cancelled */
+   if (err != NULL || exo_job_is_cancelled (EXO_JOB (job)))
+@@ -870,6 +897,7 @@
+   ThunarOperationLogMode log_mode;
+   GError                *err = NULL;
+   GList                 *file_list;
++  GList                 *pruned;
+   GList                 *lp;
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_JOB (job), FALSE);
+@@ -882,6 +910,10 @@
+   if (exo_job_set_error_if_cancelled (EXO_JOB (job), error))
+     return FALSE;
+ 
++  /* entries inside another selected folder are trashed with that folder (see _tij_prune_descendants) */
++  pruned = _tij_prune_descendants (file_list);
++  file_list = pruned;
++
+   /* take a reference on the thumbnail cache */
+   application = thunar_application_get ();
+   thumbnail_cache = thunar_application_get_thumbnail_cache (application);
+@@ -919,6 +951,8 @@
+       thunar_thumbnail_cache_cleanup_file (thumbnail_cache, lp->data);
+     }
+ 
++  g_list_free (pruned);
++
+   /* release the thumbnail cache */
+   g_object_unref (thumbnail_cache);
+ 

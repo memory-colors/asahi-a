@@ -272,7 +272,7 @@ static gboolean on_key(void *win, KeyEv *e, gpointer u) {
 /* ---- rounded row highlight ----
    GTK3 paints a tree row's selection/hover as one rectangle per COLUMN, so CSS cannot round the row ends. After the view has painted, mask the four outer
    corners of every selected / hovered row with the view background (a square minus a quarter circle). Each row rounds on its own.
-   Rows end at the visible edge when the columns are wider than the pane. Radius: env FM_ROW_RADIUS (default 5); row gap: env FM_ROW_GAP (px per side, default 1). */
+   Rows end at the visible edge when the columns are wider than the pane. Radius: env FM_ROW_RADIUS (default 7); row gap: env FM_ROW_GAP (px per side, default 1). */
 typedef struct { int x, y, w, h; } Rect;
 typedef struct { double r, g, b, a; } RGBA;
 extern int gtk_tree_view_get_visible_range(void *, void **, void **);
@@ -295,6 +295,20 @@ extern int gtk_tree_model_iter_has_child(void *, TIter *);
 #define CHEV_DX 17      /* expander cell: [cell_area.x - CHEV_DX, cell_area.x) - calibrated against the stock chevron's pixels */
 #endif
 static void aplog(const char *fmt, ...);
+/* edge-light strengths (white alpha) from fm-tweaks.conf [thunar] edge_side / edge_row / edge_rowtop, read once; env FM_EDGE_SIDE / FM_EDGE_ROW / FM_EDGE_ROWTOP override */
+static double edge_side_a = 0.16, edge_row_a = 0.18, edge_top_a = 0.13; static int edge_loaded;
+static void edge_load(void) {
+    if (edge_loaded) return; edge_loaded = 1; gchar *txt = NULL; gchar *fn = g_build_filename(g_get_home_dir(), ".config/fm-tweaks/fm-tweaks.conf", NULL);
+    if (g_file_get_contents(fn, &txt, NULL, NULL)) { gchar **ls = g_strsplit(txt, "\n", -1);
+        for (gchar **l = ls; *l; l++) { gchar *t = g_strstrip(*l), *eq = strchr(t, '='); if (!eq || strncmp(t, "edge_", 5)) continue; double v = g_ascii_strtod(eq + 1, NULL);
+            if (!strncmp(t, "edge_rowtop", 11)) edge_top_a = v; else if (!strncmp(t, "edge_row", 8)) edge_row_a = v; else if (!strncmp(t, "edge_side", 9)) edge_side_a = v; }
+        g_strfreev(ls); g_free(txt); }
+    g_free(fn); const char *a = getenv("FM_EDGE_ROW"), *b = getenv("FM_EDGE_ROWTOP"), *c = getenv("FM_EDGE_SIDE"); if (a) edge_row_a = atof(a); if (b) edge_top_a = atof(b); if (c) edge_side_a = atof(c);
+}
+extern void cairo_clip(void *), cairo_new_path(void *), cairo_new_sub_path(void *), cairo_set_fill_rule(void *, int), cairo_arc(void *, double, double, double, double, double);
+static void rr_path(void *cr, double x, double y, double w, double h, double r) {
+    cairo_new_sub_path(cr); cairo_arc(cr, x + w - r, y + r, r, -1.5707963267949, 0); cairo_arc(cr, x + w - r, y + h - r, r, 0, 1.5707963267949);
+    cairo_arc(cr, x + r, y + h - r, r, 1.5707963267949, 3.14159265358979); cairo_arc(cr, x + r, y + r, r, 3.14159265358979, 4.71238898038469); cairo_close_path(cr); }
 static void mask_row(void *cr, void *tv, void *path, double r, int wwidth, int hovered) {
     Rect rc; int wx, wy; gtk_tree_view_get_background_area(tv, path, NULL, &rc);
     gtk_tree_view_convert_bin_window_to_widget_coords(tv, rc.x, rc.y, &wx, &wy);
@@ -317,13 +331,24 @@ static void mask_row(void *cr, void *tv, void *path, double r, int wwidth, int h
     if (gap > 0) { cairo_rectangle(cr, xl, yt, xr - xl, gap); cairo_rectangle(cr, xl, yb - gap, xr - xl, gap); cairo_fill(cr); yt += gap; yb -= gap; }
     if (xr - xl < 2 * r || yb - yt < 2 * r) return;
     corner(cr, xl, yt, 1, 1, r); corner(cr, xr, yt, -1, 1, r); corner(cr, xl, yb, 1, -1, r); corner(cr, xr, yb, -1, -1, r);
+    /* 2026-11-25 edge light ("pop"): exactly the CSS look `box-shadow: inset 1px 0 0 white@a, inset 0 1px 0 white@b` on a rounded row (the user's mock-up A): a 1px light crescent on the
+       left and one on the top, tapering to nothing round the corners. Done as: clip to the rounded row, fill (outer rect minus the row shifted by 1px) in even-odd mode.
+       Strengths = fm-tweaks.conf [thunar] edge_row / edge_rowtop (white alpha, 0 = off); env FM_EDGE_ROW / FM_EDGE_ROWTOP override. */
+    edge_load();
+    if ((edge_row_a > 0 || edge_top_a > 0) && !g_str_has_prefix(g_type_name(G_OBJECT_TYPE(tv)), "ThunarShortcuts") && !g_str_has_prefix(g_type_name(G_OBJECT_TYPE(tv)), "ThunarTree") && gtk_tree_selection_path_is_selected(gtk_tree_view_get_selection(tv), path)) {   /* file list only: the sidebars (Places / tree) have no selection edge */
+        double w = xr - xl, h = yb - yt; cairo_save(cr);
+        cairo_new_path(cr); rr_path(cr, xl, yt, w, h, r); cairo_clip(cr); cairo_set_fill_rule(cr, 1);
+        for (int k = 0; k < 2; k++) { double al = k ? edge_top_a : edge_row_a; if (al <= 0) continue;
+            cairo_new_path(cr); cairo_rectangle(cr, xl - 2, yt - 2, w + 4, h + 4); rr_path(cr, xl + (k ? 0 : 1), yt + (k ? 1 : 0), w, h, r);
+            cairo_set_source_rgba(cr, 1, 1, 1, al); cairo_fill(cr); }
+        cairo_restore(cr); }
 }
 extern void cairo_set_operator(void *, int);
 extern int gtk_widget_has_focus(void *);
 static gboolean on_draw_rows(void *tv, void *cr, gpointer u) {
     void *s0 = NULL, *e0 = NULL;
     if (!gtk_tree_view_get_visible_range(tv, &s0, &e0) || !s0 || !e0) { if (s0) gtk_tree_path_free(s0); if (e0) gtk_tree_path_free(e0); return FALSE; }
-    static double radius; if (radius == 0) { const char *e = getenv("FM_ROW_RADIUS"); radius = e ? atof(e) : 5.0; if (radius < 0.5) radius = 0.5; }
+    static double radius; if (radius == 0) { const char *e = getenv("FM_ROW_RADIUS"); radius = e ? atof(e) : 7.0; if (radius < 0.5) radius = 0.5; }
     void *m = gtk_tree_view_get_model(tv), *sel = gtk_tree_view_get_selection(tv);
     RGBA bg; gtk_style_context_get_background_color(gtk_widget_get_style_context(tv), 0, &bg);
     int ww = gtk_widget_get_allocated_width(tv), hx = 0, hy = 0; unsigned mk; void *hp = NULL, *bw = gtk_tree_view_get_bin_window(tv);
@@ -830,7 +855,8 @@ extern void gtk_tree_model_get_value(void *, TIter *, int, GValue *);
 extern void *thunarx_file_info_get_location(void *);
 extern int thunarx_file_info_is_directory(void *);
 extern void gtk_widget_queue_draw(void *), gtk_widget_queue_resize(void *);
-typedef struct { gint64 bytes, mtime; gint64 stamp; int busy; } FSize;
+typedef struct { gint64 bytes, mtime; gint64 stamp; int busy; int epoch; } FSize;
+static volatile int fs_epoch;   /* bumped whenever a row is inserted into / deleted from a file list: totals older than 1.5 s are then recomputed on the next draw (the old value stays visible meanwhile) */
 static GHashTable *fsizes; static GMutex fs_lock; static GThreadPool *fs_pool;
 typedef struct { char *uri; void *view, *model; } FJob;
 /* Sorting by Size must use the same recursive totals the column shows (Thunar sorts folders by item count). A finished total re-sorts the model once (debounced) when it is sorted by Size. */
@@ -877,7 +903,8 @@ static int fs_get(GFile *loc, void *view, void *model, gint64 *bytes_out, gint64
     if (!fsizes) { fsizes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free); fs_pool = g_thread_pool_new(fs_work, NULL, 2, FALSE, NULL); }
     FSize *e = g_hash_table_lookup(fsizes, uri);
     if (!e) { e = g_new0(FSize, 1); g_hash_table_insert(fsizes, g_strdup(uri), e); start = e->busy = 1; }
-    else if (!e->busy && now - e->stamp > 60 * G_USEC_PER_SEC) start = e->busy = 1;
+    else if (!e->busy && (now - e->stamp > 60 * G_USEC_PER_SEC || (e->epoch != fs_epoch && now - e->stamp > 1500000))) start = e->busy = 1;
+    e->epoch = fs_epoch;
     have = e->stamp != 0; bytes = e->bytes; if (mtime_out) *mtime_out = e->mtime;
     g_mutex_unlock(&fs_lock);
     if (start) { FJob *j = g_new0(FJob, 1); j->uri = g_strdup(uri); j->view = view ? g_object_ref(view) : NULL; j->model = model ? g_object_ref(model) : NULL; g_thread_pool_push(fs_pool, j, NULL); }
@@ -887,7 +914,18 @@ static char *fsize_text(GFile *loc, void *view) {
     gint64 b; int st = fs_get(loc, view, gtk_tree_view_get_model(view), &b, NULL);
     return st == 0 ? NULL : st == 2 ? g_format_size(b) : g_strdup("...");
 }
+typedef struct { void *view; } FSlot;   /* weak pointer to the view; released with the model */
+static void fs_slot_free(gpointer p) { FSlot *sl = p; if (sl->view) g_object_remove_weak_pointer(sl->view, &sl->view); g_free(sl); }
+static gboolean fs_epoch_redraw(gpointer m) { FSlot *sl = g_object_get_data(m, "fm-view"); void *v = sl ? sl->view : NULL; g_object_set_data(m, "fm-epoch-t", NULL); if (v) gtk_widget_queue_draw(v); g_object_unref(m); return G_SOURCE_REMOVE; }
+static void fs_rows_changed(void *model, void *a, void *b, gpointer u) {
+    g_atomic_int_inc(&fs_epoch);
+    if (!g_object_get_data(model, "fm-epoch-t")) { g_object_set_data(model, "fm-epoch-t", (gpointer)1); g_timeout_add(1800, fs_epoch_redraw, g_object_ref(model)); }
+}
 static void size_cell_func(void *col, void *cell, void *model, TIter *it, gpointer view) {
+    if (!g_object_get_data(model, "fm-view")) {   /* once per model: a deletion / drop / new file invalidates the cached totals */
+        FSlot *sl = g_new0(FSlot, 1); sl->view = view; g_object_add_weak_pointer(view, &sl->view); g_object_set_data_full(model, "fm-view", sl, fs_slot_free);
+        g_signal_connect(model, "row-deleted", G_CALLBACK(fs_rows_changed), NULL); g_signal_connect(model, "row-inserted", G_CALLBACK(fs_rows_changed), NULL);
+    }
     int fc = GPOINTER_TO_INT(g_object_get_data(model, "fm-filecol"));
     if (!fc) {
         fc = -1; for (int i = 0, n = gtk_tree_model_get_n_columns(model); i < n; i++) if (!strcmp(g_type_name(gtk_tree_model_get_column_type(model, i)), "ThunarFile")) { fc = i + 1; break; }
@@ -1260,6 +1298,7 @@ static int sb_auto_hidden(void *m, TIter *it) {
 }
 static int sb_visible(void *m, TIter *it, gpointer u) { return sb_show_all || (sb_col_bool(m, it, 2) && !sb_auto_hidden(m, it)); }
 static gboolean sb_draw(void *tv, void *cr, gpointer u) {
+    if (0) { cairo_save(cr); cairo_set_source_rgba(cr, 1, 1, 1, edge_side_a); cairo_rectangle(cr, 0, 0, 1, gtk_widget_get_allocated_height(tv)); cairo_fill(cr); cairo_restore(cr); }
     void *s0 = NULL, *e0 = NULL;
     if (!sb_show_all || !gtk_tree_view_get_visible_range(tv, &s0, &e0) || !s0 || !e0) { if (s0) gtk_tree_path_free(s0); if (e0) gtk_tree_path_free(e0); return FALSE; }
     void *m = gtk_tree_view_get_model(tv); RGBA bg = {0}; void *w = tv;
