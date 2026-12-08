@@ -11,7 +11,7 @@
 #   packages  dnf install [install] list, then dnf remove [remove] list (capability-checked first)
 #   files     system files (/etc, /usr, /var), dconf settings, SELinux relabel
 #   services  enable / disable systemd units, default target
-#   apps      czkawka-gui from GitHub releases; LosslessCut only as a stock v3.69.0 fallback when the archive brings no fork (the fork is in the archive)
+#   apps      czkawka-gui from GitHub releases
 #   archive   find <date>_asahi_home_full.tar.zst on a drive, unpack it (home, keys, Wi-Fi, icon themes, SF fonts)
 #   verify    compare installed packages and units against the recorded system (read-only)
 #
@@ -53,7 +53,13 @@ ARCHIVE_EXCLUDES=(Downloads Screenshots Screencasts Pictures Photo Video Music A
 ARCHIVE_SYSTEM=(etc/NetworkManager/system-connections etc/mullvad-vpn var/lib/AccountsService/users/$TARGET_USER var/lib/AccountsService/icons/$TARGET_USER
     usr/share/icons/{MacTahoe-nord,MacTahoe-nord-dark,WhiteSur-grey,Bibata-Modern-Ice,breeze_cursors}
     persist/Software/Claude/thunar-fm)       # Thunar build tree + src.rpm; lives on /persist, which is not part of the home archive (restored into ~/Software/thunar-fm, see phase_archive)
-ARCHIVE_SYSTEM+=($(cd / && ls persist/Software/Claude/rpmbuild-mutter_asahi_*.tar.zst 2>/dev/null))   # patched-mutter rebuild tree + RPMs (native tiling); restored + installed in phase_archive
+# source / build archives of the patched packages and private app builds (restored to ~/Software/Claude when there is no /persist)
+BUILD_ARCHIVES=('rpmbuild-mutter_asahi_*' 'rpmbuild-mutter-blank7_asahi_*' 'rpmbuild-gsv_*' 'libinput-work_*' 'transmission-fm_*')
+# hand-made system files that no package owns (trackpad settings, tiling gesture schema)
+ARCHIVE_SYSTEM+=(etc/libinput/blank-tap.conf usr/share/glib-2.0/schemas/org.gnome.shell.native.gschema.xml)
+# needed packages that dnf records as dependencies, so the user-installed list misses them
+ALWAYS_INSTALL=(transmission-gtk mpv zenity)
+for _g in "${BUILD_ARCHIVES[@]}"; do ARCHIVE_SYSTEM+=($(cd / && ls persist/Software/Claude/$_g.tar.zst 2>/dev/null)); done
 
 say()  { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
 warn() { printf '\033[33mWARN: %s\033[0m\n' "$*" >&2; }
@@ -63,6 +69,10 @@ as_user() { run runuser -u "$TARGET_USER" -- env HOME="$TARGET_HOME" "$@"; }
 # rsync flavours: never touch existing directory modes/owners (home is 700, /var/lib/gdm has its own modes)
 RS_SYS=(rsync -rltE --no-owner --no-group)
 section() { awk -v s="[$1]" '$0==s{f=1;next} /^\[/{f=0} f&&NF' "$LISTS"; }
+custom_pkgs() { rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE} %{ARCH} %{SOURCERPM}\n' | grep '\.blank[0-9]' | sort; }   # patched packages: name evr arch srpm
+locked_pkgs() {   # name evr of every version lock
+    awk -F'"' '/^name = /{n=$2} /^value = /{print n, $2}' /etc/dnf/versionlock.toml 2>/dev/null | sort -u
+}
 ask() {   # ask "question" ; reads from the terminal even when launched through a pipe
     [ $DRY -eq 1 ] && return 0
     local a; read -r -p "$1 [y/N] " a < "$TTY_IN"; [ "$a" = y ] || [ "$a" = Y ]
@@ -132,6 +142,45 @@ phase_packages() {
     ask "Run dnf remove?" && run dnf remove "${present[@]}"
 }
 
+find_rpm() {   # find_rpm file.rpm tmpdir -> path of the file, taken from the home folder or out of a build archive
+    local f=$1 tmp=$2 p t m
+    p=$(find "$TARGET_HOME" -type f -name "$f" 2>/dev/null | head -1); [ -n "$p" ] && { echo "$p"; return 0; }
+    for t in "$TARGET_HOME"/Software/Claude/*.tar.zst /persist/Software/Claude/*.tar.zst; do
+        [ -e "$t" ] || continue
+        m=$(tar -I zstd -tf "$t" 2>/dev/null | grep -F "/$f" | head -1); [ -n "$m" ] || continue
+        tar -I zstd -xf "$t" -C "$tmp" "$m" && { echo "$tmp/$m"; return 0; }
+    done
+    return 1
+}
+
+restore_custom() {   # patched packages from the [custom] list, one source package at a time, then the version locks
+    say "patched packages"
+    local rec tmp src n v a s have p ok files names
+    rec=$(section custom)
+    if [ -z "$rec" ]; then warn "lists.txt has no [custom] list (written by the next publish): no patched packages restored"; return 0; fi
+    tmp=$(mktemp -d); chmod 755 "$tmp"
+    for src in $(awk '{print $4}' <<<"$rec" | sort -u); do
+        files=(); names=(); ok=1
+        while read -r n v a s; do
+            [ "$s" = "$src" ] || continue
+            have=$(rpm -q --qf '%{VERSION}-%{RELEASE}' "$n" 2>/dev/null) || { echo "$n is not installed here - left out"; continue; }
+            # same base build only (the part before .blankN): never downgrade, never mix versions
+            if [ "${have%.blank*}" != "${v%.blank*}" ]; then warn "$n: system has $have, patched build is $v - skipped (rebuild it instead)"; ok=0; continue; fi
+            p=$(find_rpm "$n-$v.$a.rpm" "$tmp") || { warn "no file for $n-$v.$a.rpm"; ok=0; continue; }
+            files+=("$p"); names+=("$n")
+        done <<<"$rec"
+        [ $ok -eq 1 ] && [ ${#files[@]} -gt 0 ] || continue
+        ask "Install patched ${names[*]} (${src%.src.rpm})?" && run dnf install --allow-vendor-change "${files[@]}"
+    done
+    rm -rf "$tmp"
+    while read -r n v; do
+        [ -n "$n" ] || continue
+        have=$(rpm -q --qf '%{VERSION}-%{RELEASE}' "$n" 2>/dev/null) || continue
+        if [ "$have" != "$v" ] && [ $DRY -eq 0 ]; then warn "not locking $n: installed $have, recorded $v"; continue; fi
+        ask "Version-lock $n $v?" && run dnf versionlock add "$n"
+    done < <(section versionlock)
+}
+
 phase_files() {
     say "files"
     local S=$REPO_DIR/files/system A=$REPO_DIR/files/Software/asahi_atomic
@@ -183,31 +232,9 @@ phase_services() {
     echo "Not touched on purpose: asahi-*-firstboot and initial-setup (one-shot, remove themselves)."
 }
 
-# LosslessCut: the real one is the custom zoom/rotate fork, which lives in the home folder and comes back with the archive.
-# Stock v3.69.0 is only a fallback, installed when no fork is there after the archive step (or when the archive phase is not part of this run).
-lc_install_stock() {
-    local lc=https://github.com/mifi/lossless-cut/releases/download/v3.69.0/LosslessCut-linux-arm64.tar.bz2
-    local d=$TARGET_HOME/.local/share/LosslessCut
-    as_user mkdir -p "$d" "$TARGET_HOME/.local/bin"
-    if [ $DRY -eq 1 ]; then echo "[dry-run] download $lc -> $d"; else
-        runuser -u "$TARGET_USER" -- sh -c "curl -fL '$lc' | tar xj -C '$d' --strip-components=1" || warn "LosslessCut download failed"
-    fi
-    [ -e "$TARGET_HOME/.local/bin/losslesscut" ] || as_user ln -sfn "$d/losslesscut" "$TARGET_HOME/.local/bin/losslesscut"   # a wrapper restored from the archive is kept
-    # the arm64 release ships no ffmpeg; the installed copy points at the system (RPM Fusion) binaries
-    as_user ln -sfn /usr/bin/ffmpeg  "$d/resources/ffmpeg"
-    as_user ln -sfn /usr/bin/ffprobe "$d/resources/ffprobe"
-}
-lc_ensure() {
-    [ -x "$TARGET_HOME/.local/share/LosslessCut/losslesscut" ] && { echo "LosslessCut: present (from the archive)."; return 0; }
-    warn "no LosslessCut after the archive step (old archive, or archive skipped): installing STOCK v3.69.0, NOT the zoom/rotate fork. The fork's source is lossless-cut-zoom-source_*.tar.zst on the backup drive (fork/build.sh arm64)."
-    lc_install_stock
-}
-
 phase_apps() {
     say "apps (GitHub release binaries, installed as $TARGET_USER)"
     local cz=https://github.com/qarmin/czkawka/releases/download/12.0.2/linux_czkawka_gui_heif_raw_avif_arm64
-    if [[ " ${PHASES[*]} " == *" archive "* ]]; then echo "LosslessCut: comes back with the archive (stock v3.69.0 is installed afterwards only if no fork is found)."
-    else lc_install_stock; fi
     as_user mkdir -p "$TARGET_HOME/Software/czkawka-gui"
     as_user curl -fL -o "$TARGET_HOME/Software/czkawka-gui/czkawka_gui" "$cz" || warn "czkawka download failed"
     as_user chmod +x "$TARGET_HOME/Software/czkawka-gui/czkawka_gui"
@@ -280,7 +307,19 @@ pub_archive() {
     grep -E "^$H/(Downloads|Screenshots|\.index)(/|$)" "$WORK/list" | head -3 | grep . && { warn "excluded folder found in archive"; bad=1; }
     [ $bad -eq 0 ] || { sudo rm -f "$partial"; die "archive check failed, nothing kept"; }
     sudo mv -f "$partial" "$ARCHIVE_PATH"
+    pub_check_custom
     echo "Archive OK: $ARCHIVE_PATH  $(du -h "$ARCHIVE_PATH" | cut -f1)  $(wc -l < "$WORK/list") entries"
+}
+
+pub_check_custom() {   # every installed patched package must exist as a file in the home archive or in a build archive
+    local n v a src rpmf found
+    : > "$WORK/inner"
+    for f in "${ARCHIVE_SYSTEM[@]}"; do case $f in *.tar.zst) [ -e "/$f" ] && tar -I zstd -tf "/$f" >> "$WORK/inner" ;; esac; done
+    while read -r n v a src; do
+        rpmf=$n-$v.$a.rpm; found=0
+        grep -qF "/$rpmf" "$WORK/list" "$WORK/inner" && found=1
+        [ $found -eq 1 ] || warn "installed patched package has NO file in this backup: $rpmf"
+    done < <(custom_pkgs)
 }
 
 pub_sync() {   # live system -> $STAGE/files + $STAGE/lists.txt (in --dry-run $STAGE is a scratch copy, the repo is untouched)
@@ -303,12 +342,16 @@ pub_sync() {   # live system -> $STAGE/files + $STAGE/lists.txt (in --dry-run $S
     rpm -qa --qf '%{NAME}.%{ARCH}\n' | sort -u > "$t/have"
     dnf repoquery --userinstalled --qf '%{name}.%{arch}\n' 2>/dev/null | sort -u > "$t/user"
     [ -s "$t/user" ] || die "dnf repoquery --userinstalled returned nothing"
+    for k in "${ALWAYS_INSTALL[@]}"; do rpm -q --qf '%{NAME}.%{ARCH}\n' "$k" >> "$t/user"; done
+    sort -u -o "$t/user" "$t/user"
     comm -23 "$t/user" "$t/minimal" > "$t/install"
     comm -23 "$t/minimal" "$t/have" > "$t/remove"
     {
         echo "# Machine-readable lists for rebuild.sh. Regenerated by 'rebuild.sh publish' on $(date +%F) against $(basename "$base") (F44 Asahi Remix)."
         for k in install remove; do echo "[$k]"; cat "$t/$k"; done
         for k in enable disable; do echo "[$k]"; section "$k"; done
+        echo "[custom]"; custom_pkgs
+        echo "[versionlock]"; locked_pkgs
         echo "[closure]"; cat "$t/have"
     } > "$STAGE/lists.txt"
     # GNOME settings (volatile history/path keys and per-connection nm-applet sections dropped)
@@ -425,7 +468,7 @@ GitHub:  https://github.com/memory-colors/asahi-a  (commit ${COMMIT:-?})
 Not automated (do by hand if wanted): bleachbit locale cleanup; dracut/plymouth initramfs rebuild; bootloader / m1n1;
 Claude Code install:  curl -fsSL https://claude.ai/install.sh | bash   (as $TARGET_USER)
 
-Not in the archive: ~/Downloads, ~/Screenshots, ~/Screencasts, ~/Pictures, ~/Photo, ~/Video, ~/Music, ~/Audio, ~/Movies, ~/.index, caches, Trash and czkawka-gui (the "apps" phase downloads czkawka). LosslessCut IS in the archive: it is the custom zoom/rotate fork build (stock v3.69.0 is downloaded only if the archive has no fork).
+Not in the archive: ~/Downloads, ~/Screenshots, ~/Screencasts, ~/Pictures, ~/Photo, ~/Video, ~/Music, ~/Audio, ~/Movies, ~/.index, caches, Trash and czkawka-gui (the "apps" phase downloads czkawka).
 TXT
     echo "Wrote $out"
     [ $DRY -eq 1 ] && cat "$out"
@@ -458,8 +501,7 @@ mountable_parts() {   # NAME|FSTYPE|SIZE|LABEL of unmounted partitions with a fi
     done
 }
 
-phase_archive() { phase_archive_inner; lc_ensure; }
-phase_archive_inner() {
+phase_archive() {
     say "archive"
     local opts=() mounted=() i pick kind val name fs size label
     if [ -n "$ARCHIVE" ]; then
@@ -503,20 +545,20 @@ phase_archive_inner() {
         else run mv /persist/Software/Claude/thunar-fm "$TARGET_HOME/Software/thunar-fm" && run chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/Software/thunar-fm"; fi
         run rmdir /persist/Software/Claude /persist/Software /persist 2>/dev/null
     fi
-    # native tiling needs the PATCHED mutter (tile_to, org.gnome.mutter.native schema): the overlay + settings restored from the home archive are useless on stock mutter.
-    # The RPMs are inside the archived rpmbuild tree (extract to ~/rpmbuild, which is also the rebuild tree for the next mutter update).
-    local mt; mt=$(ls /persist/Software/Claude/rpmbuild-mutter_asahi_*.tar.zst 2>/dev/null | tail -1)
-    if [ -n "$mt" ]; then
+    # build archives came from /persist; without that partition they go into the home folder
+    local g f
+    if ! mountpoint -q /persist; then
         run install -d -o "$TARGET_USER" -g "$TARGET_USER" "$TARGET_HOME/Software/Claude"
-        if [ ! -d "$TARGET_HOME/rpmbuild" ]; then run tar -I zstd -xf "$mt" -C "$TARGET_HOME" && run chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/rpmbuild"; fi
-        if ! mountpoint -q /persist; then run mv "$mt" "$TARGET_HOME/Software/Claude/" && run chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/Software/Claude/$(basename "$mt")"; fi
-        local mr; mr=$(ls "$TARGET_HOME"/rpmbuild/RPMS/aarch64/mutter-5*.blank1.aarch64.rpm "$TARGET_HOME"/rpmbuild/RPMS/noarch/mutter-common-*.blank1.noarch.rpm 2>/dev/null)
-        [ -n "$mr" ] && ask "Install the patched mutter (native tiling) now?" && run dnf install --allow-vendor-change $mr
-        echo "Optional (a Fedora mutter/gnome-shell update breaks the patched build): sudo dnf versionlock add mutter mutter-common"
-    else
-        warn "no patched-mutter rebuild archive found: native tiling (overlay, tile rules) will not work on stock mutter"
+        for g in "${BUILD_ARCHIVES[@]}"; do
+            for f in /persist/Software/Claude/$g.tar.zst; do
+                [ -e "$f" ] && run mv -n "$f" "$TARGET_HOME/Software/Claude/" && run chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/Software/Claude/${f##*/}"
+            done
+        done
     fi
     run rmdir /persist/Software/Claude /persist/Software /persist 2>/dev/null
+    restore_custom
+    run glib-compile-schemas /usr/share/glib-2.0/schemas
+    run restorecon -F /etc/libinput/blank-tap.conf /usr/share/glib-2.0/schemas/org.gnome.shell.native.gschema.xml 2>/dev/null
     run chmod 600 /etc/NetworkManager/system-connections/*.nmconnection 2>/dev/null
     run restorecon -RF /etc/NetworkManager /etc/mullvad-vpn /usr/share/icons /usr/share/fonts /var/lib/AccountsService "$TARGET_HOME" 2>/dev/null
     run fc-cache -f

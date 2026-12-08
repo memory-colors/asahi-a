@@ -140,6 +140,7 @@ mozilla-openh264.aarch64
 mpage.aarch64
 mpv-devel.aarch64
 mpv-libs.aarch64
+mpv.aarch64
 mtdev-devel.aarch64
 mullvad-vpn.aarch64
 NetworkManager-adsl.aarch64
@@ -208,6 +209,7 @@ systemd-devel.aarch64
 Thunar.aarch64
 tinysparql.aarch64
 tmux.aarch64
+transmission-gtk.aarch64
 transmission.aarch64
 umockdev-devel.aarch64
 unar.aarch64
@@ -227,6 +229,7 @@ xdg-user-dirs-gtk.aarch64
 xfce4-panel-devel.aarch64
 xorg-x11-server-Xwayland-devel.aarch64
 ydotool.aarch64
+zenity.aarch64
 [remove]
 abrt.aarch64
 abrt-addon-ccpp.aarch64
@@ -343,6 +346,8 @@ words.noarch
 xmlrpc-c.aarch64
 xmlrpc-c-client.aarch64
 [enable]
+persist-macos-cleanup.service
+ydotool.service
 [disable]
 [closure]
 7zip.aarch64
