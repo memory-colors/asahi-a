@@ -289,31 +289,19 @@ def folder_icons(color):
     return out
 
 def outputs(e):
-    v = read_conf()
     t = tokens(e)
-    sm = sm_view(e, v); tsm = tokens(sm)
     shared = render('shared.qss.in', t)
-    shared_sm = render('shared.qss.in', tsm)
     out = [
         (os.path.join(THUNAR_OUT, 'gtk-3.0/gtk.css'), render('thunar.css.in', t)),
         (os.path.join(THUNAR_OUT, 'user.css'), render('thunar-user.css.in', t)),
         (os.path.join(THUNAR_OUT, 'gtk4.css'), render('thunar-gtk4.css.in', t)),
         (QT_QSS, shared),
         (QT_THEME, qt_theme_conf(e, t, QT_FONT)),
-        (QT_THEME_SM, qt_theme_conf(sm, tsm)),
-    ] + folder_icons(e['foldercolor']) + [(os.path.join(os.path.dirname(SMPLAYER_QSS), n), svg) for n, svg in qt_svgs(sm).items()] + [
-        (SMPLAYER_QSS, shared_sm.rstrip('\n') + '\n\n' + render('smplayer.qss.in', tsm)),
-    ]
+    ] + folder_icons(e['foldercolor'])
     return out
-
-def link_smplayer_icons(dry):
-    dst = os.path.join(os.path.dirname(SMPLAYER_QSS), os.path.basename(SMPLAYER_RCC_SRC))
-    if dry or not os.path.exists(SMPLAYER_RCC_SRC) or os.path.lexists(dst): return
-    os.makedirs(os.path.dirname(dst), exist_ok=True); os.symlink(SMPLAYER_RCC_SRC, dst); print('linked', dst)
 
 def cmd_apply(dry=False, quiet=False):
     n = 0
-    link_smplayer_icons(dry)
     for path, new in outputs(effective(read_conf())):
         old = open(path).read() if os.path.exists(path) else None
         if new != old:

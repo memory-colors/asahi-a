@@ -138,9 +138,9 @@ miniupnpc-devel.aarch64
 ModemManager.aarch64
 mozilla-openh264.aarch64
 mpage.aarch64
+mpv.aarch64
 mpv-devel.aarch64
 mpv-libs.aarch64
-mpv.aarch64
 mtdev-devel.aarch64
 mullvad-vpn.aarch64
 NetworkManager-adsl.aarch64
@@ -209,8 +209,8 @@ systemd-devel.aarch64
 Thunar.aarch64
 tinysparql.aarch64
 tmux.aarch64
-transmission-gtk.aarch64
 transmission.aarch64
+transmission-gtk.aarch64
 umockdev-devel.aarch64
 unar.aarch64
 uresourced.aarch64
@@ -346,9 +346,22 @@ words.noarch
 xmlrpc-c.aarch64
 xmlrpc-c-client.aarch64
 [enable]
-persist-macos-cleanup.service
-ydotool.service
 [disable]
+[custom]
+gtksourceview5 5.20.0-1.fc44.blank1 aarch64 gtksourceview5-5.20.0-1.fc44.blank1.src.rpm
+libinput 1.31.3-1.fc44.blank5 aarch64 libinput-1.31.3-1.fc44.blank5.src.rpm
+libinput-devel 1.31.3-1.fc44.blank5 aarch64 libinput-1.31.3-1.fc44.blank5.src.rpm
+mutter 50.6-2.fc44.blank8 aarch64 mutter-50.6-2.fc44.blank8.src.rpm
+mutter-common 50.6-2.fc44.blank8 noarch mutter-50.6-2.fc44.blank8.src.rpm
+[versionlock]
+gtksourceview5 5.20.0-1.fc44.blank1
+libinput 1.31.3-1.fc44.blank5
+libinput-devel 1.31.3-1.fc44.blank5
+mutter 50.6-2.fc44.blank8
+mutter-common 50.6-2.fc44.blank8
+transmission 4.1.3-1.fc44
+transmission-common 4.1.3-1.fc44
+transmission-gtk 4.1.3-1.fc44
 [closure]
 7zip.aarch64
 aajohan-comfortaa-fonts.noarch
